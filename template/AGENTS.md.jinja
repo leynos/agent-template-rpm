@@ -1,0 +1,66 @@
+# Agent Instructions
+
+## Repository purpose
+
+This repository packages {{ package_name }} {{ upstream_version }} as an RPM.
+It builds the upstream release tarball inside a podman container, publishes
+the packages atomically to `dist/<target>/`, and exercises the result with
+`tmt` plans running in containers.
+
+Read `docs/developers-guide.md` before changing the build or publication
+machinery. It documents the ownership model, the locking, the structured
+diagnostics, and why the fallback publication path is not atomic.
+
+## Gates
+
+Run the host-side checks after any change to `scripts/`:
+
+```sh
+make unit
+```
+
+Run the full suite after changing the spec, the plans, or anything under
+`tests/`:
+
+```sh
+make test
+```
+
+`make test` builds real RPMs and provisions containers, so it takes several
+minutes. Do not run gates in parallel: the podman workload and the shared
+tarball cache both serialize, and sequential runs benefit from caching.
+
+Also run, when the corresponding files change:
+
+```sh
+tmt lint                                   # plans and test metadata
+shellcheck scripts/*.sh scripts/tests/*.sh tests/*/test.sh
+actionlint .github/workflows/*.yml         # only when a workflow changes
+```
+
+For long runs, capture output with `tee` and review the log before
+committing:
+
+```sh
+make test 2>&1 | tee /tmp/test-{{ package_name }}-$(git branch --show-current).out
+```
+
+## Conventions
+
+- **Never mask a failure.** `|| true` around a command whose failure matters
+  turns a broken environment into a passing test. Capture the exit status
+  and the diagnostics and report both.
+- **Never log the tarball URL.** It is overridable and may carry userinfo or
+  a query token. Log the filename; pass anything captured from `curl`
+  through `redact_secrets`.
+- **Do not weaken the publication invariants.** Output is replaced whole,
+  under a lock, after validation. A build that produced an incomplete set
+  must leave the previous output in place.
+- Tests must be deterministic. Drive concurrency with FIFO handshakes, not
+  timing sleeps.
+
+## Updating the packaged version
+
+See the checklist at the end of `docs/developers-guide.md`. The version
+appears in the spec, in `scripts/build-rpm.sh`, and in the package identity
+constants of both host-side test suites; all of them must move together.

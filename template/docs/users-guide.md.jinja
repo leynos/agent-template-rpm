@@ -1,0 +1,57 @@
+# User's guide
+
+This guide covers installing {{ project_name }} and what the packages
+contain. For working on the packaging itself, see the
+[developer's guide](developers-guide.md).
+
+______________________________________________________________________
+
+## Installing from a release asset
+
+Each tagged release publishes the built RPMs and SRPMs as assets, one set
+per target, on the repository's Releases page. Download the RPM for the
+target distribution and install it with `dnf`:
+
+```shell
+sudo dnf install ./{{ package_name }}-{{ upstream_version }}-1*.rpm
+```
+
+Each release also publishes a `SHA256SUMS` manifest alongside the RPM and
+SRPM assets. As the RPMs are unsigned, this manifest is the integrity check
+available: download it into the same directory as the downloaded RPM and
+run:
+
+```shell
+sha256sum -c SHA256SUMS
+```
+
+`sha256sum -c` reports a failure for any file listed in the manifest but not
+downloaded, so verifying a single RPM is best done with
+`sha256sum -c --ignore-missing SHA256SUMS`.
+
+______________________________________________________________________
+
+## Upgrade behaviour
+
+{% if package_epoch and package_epoch > 0 -%}
+The spec carries `Epoch: {{ package_epoch }}`, which outranks the
+distribution's own package regardless of its version. `dnf upgrade` will
+therefore not replace this build with the distribution's, and the `upgrade`
+test asserts exactly that against the real repository metadata.
+{%- else -%}
+The spec carries no epoch, so ordinary version comparison decides which
+package wins. The `upgrade` test asserts that the distribution's candidate,
+if it ships one at all, sorts below the version built here — and fails with
+a pointer to the `Epoch:` tag if that ever stops being true.
+{%- endif %}
+
+______________________________________________________________________
+
+## Building locally
+
+To build the RPMs locally instead of downloading a release asset, see the
+[README's quick start](../README.md#quick-start) for the required tools and:
+
+```shell
+make rpms
+```

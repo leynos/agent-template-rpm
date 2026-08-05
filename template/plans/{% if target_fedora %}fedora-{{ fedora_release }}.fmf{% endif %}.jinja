@@ -1,0 +1,14 @@
+summary: Install and test on Fedora {{ fedora_release }}
+context:
+  distro: fedora-{{ fedora_release }}
+discover:
+  how: fmf
+provision:
+  how: container
+  image: {{ fedora_image }}
+prepare:
+  - name: install-built-rpms
+    how: install
+    directory: dist/fedora-{{ fedora_release }}
+execute:
+  how: tmt

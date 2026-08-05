@@ -1,0 +1,3 @@
+pytest>=9.1.1
+pytest-copier>=0.4.1
+syrupy>=5.5.3

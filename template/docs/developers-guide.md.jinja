@@ -1,0 +1,207 @@
+# Developer's guide
+
+This guide covers the repository layout, build and test architecture, and
+CI/release workflow for people working on the packaging itself. For
+installing the built packages, see the [user's guide](users-guide.md).
+
+______________________________________________________________________
+
+## Requirements
+
+The host needs:
+
+- `podman` (builds and tests run in containers)
+- `tmt` >= 1.38
+- `curl` (fetches the upstream release tarball)
+- `sha256sum` (coreutils; verifies the tarball checksum)
+- `make`
+- `python3` (the bounded state-space check; standard library only)
+
+Container provisioning needs `tmt` installed with its container extra,
+`tmt[provision-container]`; CI installs it with
+`pipx install 'tmt[provision-container]'`.
+
+Anything the *test containers* need comes from each test's `require:`
+metadata in its `main.fmf` and is installed into the provisioned guest by
+`tmt` itself; none of it is installed by a developer on the host.
+{% if target_rocky %}Rocky Linux {{ rocky_release }} disables the `rpmlint`
+test: `tests/rpmlint/main.fmf` carries an `adjust` rule that sets
+`enabled: false` for that distro, because `rpmlint` is not in Rocky's base
+repositories.{% endif %}
+
+Build dependencies for the package itself are not installed by hand either.
+The container build runs `dnf builddep` against the spec, so the
+`BuildRequires:` lines are the single declaration of what the build needs.
+
+______________________________________________________________________
+
+## Repository layout
+
+- `{{ package_name }}.spec`: the RPM spec.
+- `scripts/build-rpm.sh`: builds the RPMs for one target inside a podman
+  container and publishes them.
+- `scripts/clean.sh`: removes build output and the cached tarball,
+  serialized against builds. Run via `make clean`.
+- `scripts/tests/test-build-rpm.sh`: host-side tests for both scripts.
+- `scripts/tests/model_check.py`: a bounded state-space check of the same
+  build, publication and cleanup machine.
+- `plans/`: `tmt` plans, one per target, each provisioning a container and
+  installing the freshly built RPMs before running the tests.
+- `tests/`: the `tmt` test cases, each with a `main.fmf` and a `test.sh`.
+- `.github/workflows/`: `ci.yml` (build and test on push/PR) and
+  `release.yml` (build, test, and publish on tag push).
+
+______________________________________________________________________
+
+## Build flow
+
+`scripts/build-rpm.sh <image> <outdir>` builds the package for one target
+and publishes it. It is organized into five functions, called in order from
+the bottom of the script.
+
+1. `acquire_activity_lock` takes `.build/locks/activity.lock` shared for the
+   lifetime of the script, so `scripts/clean.sh` — which takes the same lock
+   exclusively — never runs while a build is active.
+2. `fetch_tarball` downloads the upstream tarball into `.build/`. Reuse of a
+   cached file is checksum-gated: it is verified against the sha256 pinned
+   in the script rather than merely checked for existence, so a truncated
+   file left by an interrupted run is re-fetched instead of failing the
+   build. Each download goes to a per-invocation `mktemp` file and is
+   published with a single atomic rename.
+3. `build_in_container` runs `podman run` against the given image, mounting
+   the spec and the cached tarball read-only and a fresh per-invocation
+   staging directory at `/out`. Inside the container it installs
+   `rpm-build`, resolves `BuildRequires:` with `dnf builddep`, runs
+   `rpmbuild -ba`, and copies the resulting packages into staging. The
+   published `<outdir>` is deliberately never mounted, so nothing outside
+   the script ever observes a half-populated output directory.
+4. `validate_staging` refuses to publish an incomplete set: at least one
+   binary RPM and one source RPM must be present, and whatever is missing is
+   named otherwise. A build that produced only some of its packages leaves
+   the previously published output untouched.
+5. `publish_staging` replaces `<outdir>` with the staging directory under an
+   exclusive per-target lock, `.build/locks/publish-<target>.lock`.
+
+An `EXIT`/`INT`/`TERM` trap removes only this invocation's own scratch on
+cancellation or failure, releasing its locks as the file descriptors close.
+
+### Publication
+
+`mv -T --exchange` (the `renameat2` `RENAME_EXCHANGE` call) swaps the
+staging and published directories in one atomic step, so a reader of
+`<outdir>` sees either the whole previous set or the whole new set. First
+publication, where `<outdir>` does not exist yet, is a plain `mv -T` rename,
+also atomic.
+
+Hosts without `RENAME_EXCHANGE` — coreutils older than 9.5, or a filesystem
+that does not implement the call — fall back to moving the old directory
+aside and then moving the new one in. GitHub's `ubuntu-24.04` runners ship
+coreutils 9.4 and therefore take this path. The fallback is **not** atomic:
+`<outdir>` is briefly absent between the two moves, though no partial or
+mixed set is ever visible on either path.
+
+If the fallback's promotion move fails, the previous output is rolled back
+into place and the build exits non-zero. If the rollback itself also fails,
+the build still exits non-zero, `<outdir>` is left absent, and the previous
+complete output is preserved at `<staging>.previous`, which `cleanup`
+deliberately never removes; the failure message names that path. A
+`PUBLISH_MV` seam covers exactly those two moves and nothing else.
+
+### Ownership
+
+- `.build/`: the checksum-verified tarball cache, plus `.build/locks/`.
+  Shared by every target and every concurrent invocation.
+- `dist/<target>/`: published output, only ever replaced whole.
+- `dist/.staging/`: per-invocation staging directories, each owned by
+  exactly one invocation, which removes its own on exit.
+- `make clean` runs `scripts/clean.sh`, which removes `dist/` and the cached
+  tarball but keeps `.build/locks/` — removing a lock file while holding a
+  lock on it would let a waiting process lock the unlinked inode and proceed
+  as though it held exclusive access.
+
+### Diagnostics
+
+Lifecycle events are written to stdout as single-line `key=value` records
+prefixed `build_event`. Every record carries `event`, `target`, `build_id`
+and `elapsed_seconds`; a free-form `detail="..."` field, when present, is
+always last. Events cover lock acquisition, cache hit and miss, download,
+checksum failure, cache publication, staging creation, container start and
+failure, validation with package counts, publication mode and fallback
+reason, the rollback sequence, completion, and cleanup.
+
+Secrets never reach the log. `TARBALL_URL` is overridable and may carry
+userinfo or a query token, so it is never logged, whole or in part;
+downloads are identified by tarball filename only, and any diagnostic
+captured from `curl` passes through `redact_secrets` first. That is what
+makes the CI log safe to upload as an artefact.
+
+### Seams
+
+Every external command and pinned input can be overridden from the
+environment: `CURL`, `SHA256SUM`, `PODMAN`, `FLOCK`, `PUBLISH_MV`,
+`VERSION`, `TARBALL_URL`, `TARBALL_SHA256`, `CACHE_DIR`, `LOCK_DIR`,
+`STAGING_ROOT` and `PUBLISH_EXCHANGE`. Real builds override none of them;
+the seams exist so the host-side tests can drive the script with stubs and a
+local fixture, with no network and no container runtime. `scripts/clean.sh`
+has `FLOCK`, `CACHE_DIR`, `LOCK_DIR`, `DIST_DIR` and a test-only
+`CLEAN_PRELOCK_HOOK`.
+
+______________________________________________________________________
+
+## Test architecture
+
+`make unit` runs two host-side suites in order.
+
+`scripts/tests/test-build-rpm.sh` holds the fixed cases: argument checking,
+cache reuse and re-fetch, checksum enforcement, the `podman` invocation's
+mounts, secret-URL redaction, the structured diagnostics, refusal to publish
+an incomplete build, atomic publication on both the exchange and the
+fallback path, two concurrent builds of one target, fallback rollback and
+rollback failure, `clean` waiting for an in-flight build, and failed and
+cancelled builds leaving no staging directories, temporary files or held
+locks. Its concurrency cases are driven by FIFO handshakes rather than
+timing sleeps, so they are deterministic.
+
+`scripts/tests/model_check.py` is a **bounded check, not a proof**. An
+executed layer drives the real scripts through stubs over generated
+combinations of cache state, build outcome, publication mode and clean
+position; an abstract layer models the same algorithm and samples
+interleavings of up to two concurrent builds and a clean, covering
+combinations that cannot be driven directly. It is deterministic from a
+seed, printed on every run and repeated with the offending case on failure.
+The fixed cases remain the regression tests; the model check is a breadth
+sweep over their state space, not a replacement.
+
+`make test` builds the RPMs and then runs the `tmt` plans, one podman
+container per plan. Both `test-*` targets depend on `unit`, which `make`
+therefore runs exactly once per invocation.
+
+______________________________________________________________________
+
+## CI and release
+
+`.github/workflows/ci.yml` matrices over the targets, running
+`make test-<target>` for each. The output is teed to `build-<target>.log`
+under `set -o pipefail`, so `make`'s exit status is preserved; on failure
+that log is uploaded with the `tmt` logs as a `diagnostics-<target>`
+artefact.
+
+`.github/workflows/release.yml` runs on `v*` tags. It repeats the build and
+test matrix, then a `release` job — the only one with `contents: write` —
+collects every `*.rpm`, generates a `SHA256SUMS` manifest, and publishes
+them with `gh release create`. A tag containing `pre`, `rc`, `alpha` or
+`beta` is marked as a pre-release. The tag name is read from
+`GITHUB_REF_NAME` rather than interpolated from `github.ref`, to avoid shell
+injection via a crafted tag name.
+
+______________________________________________________________________
+
+## Updating the packaged version
+
+1. Change `Version:` in `{{ package_name }}.spec` and reset `Release:` to 1.
+2. Change `VERSION` in `scripts/build-rpm.sh`.
+3. Run `make checksum` and paste the new value into `TARBALL_SHA256`.
+4. Update the package identity constants at the top of
+   `scripts/tests/test-build-rpm.sh` and in `scripts/tests/model_check.py`.
+5. Add a `%changelog` entry.
+6. Run `make test`.

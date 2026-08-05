@@ -1,0 +1,179 @@
+_min_copier_version: '9.0'
+_subdirectory: template
+_templates_suffix: .jinja
+# Shell and Python content is full of ${#array[@]} and similar, which Jinja
+# would otherwise read as the start of a comment. Move the comment
+# delimiters somewhere those languages never go.
+_envops:
+  comment_start_string: '[#'
+  comment_end_string: '#]'
+_exclude:
+  - '**/__pycache__/**'
+  - '**/*.pyc'
+
+_message_before_copy: |
+  Welcome to the RPM Packaging Generator!
+
+  This template creates a repository that builds an RPM from an upstream
+  release tarball inside a podman container, publishes the packages
+  atomically, and exercises the result with tmt test plans.
+
+  Let's get started...
+
+_message_after_copy: |
+  Your packaging repository has been created.
+
+  Next steps:
+    cd {{ _copier_conf.dst_path }}
+    make unit    # host-side checks; no network or container runtime needed
+    make test    # build the RPMs and run the tmt plans in containers
+
+  The upstream checksum is a placeholder until it is filled in. Run
+  `make checksum` to fetch the tarball and print the value to paste into
+  scripts/build-rpm.sh.
+
+project_name:
+  type: str
+  default: 'My Package'
+  help: 'Human-readable name for the packaging repository'
+  placeholder: 'e.g. Bash Completion RPMs'
+
+package_name:
+  type: str
+  default: '{{ project_name | lower | replace(" ", "-") }}'
+  help: 'RPM package name, as it appears in Name: (lowercase, hyphens)'
+  placeholder: 'e.g. bash-completion'
+
+package_summary:
+  type: str
+  default: 'Programmable completion for the bash shell'
+  help: 'One-line Summary: for the spec file. No trailing full stop.'
+  placeholder: 'e.g. Programmable completion for the bash shell'
+
+package_description:
+  type: str
+  default: 'A package built from an upstream release tarball.'
+  help: '%description text for the spec file'
+
+upstream_version:
+  type: str
+  default: '1.0.0'
+  help: 'Upstream release version to package'
+  placeholder: 'e.g. 2.18.0'
+
+upstream_url:
+  type: str
+  default: 'https://github.com/example/{{ package_name }}'
+  help: 'Project homepage, used for URL: in the spec'
+  placeholder: 'e.g. https://github.com/scop/bash-completion'
+
+source_url:
+  type: str
+  default: >-
+    {{ upstream_url }}/releases/download/{{ upstream_version }}/{{ package_name }}-{{ upstream_version }}.tar.xz
+  help: >-
+    Download URL for the release tarball. Keep the version in it literal;
+    the build script substitutes its own VERSION when fetching.
+  placeholder: 'e.g. https://github.com/scop/bash-completion/releases/download/2.18.0/bash-completion-2.18.0.tar.xz'
+
+source_archive_extension:
+  type: str
+  choices:
+    - tar.xz
+    - tar.gz
+    - tar.bz2
+    - tar.zst
+  default: tar.xz
+  help: 'Archive extension of the release tarball'
+
+source_sha256:
+  type: str
+  default: ''
+  help: >-
+    SHA-256 of the release tarball. Leave empty to have the build refuse to
+    run until it is filled in; `make checksum` prints the correct value.
+  placeholder: 'e.g. 88bcf85124f77f74f2f2f8bcd16ac4382d807a827ede742a64940c7116aea33f'
+
+build_system:
+  type: str
+  choices:
+    - autotools
+    - cmake
+    - meson
+    - custom
+  default: autotools
+  help: 'How upstream builds; selects the %build and %install boilerplate'
+
+is_noarch:
+  type: bool
+  default: false
+  help: 'Is the package architecture-independent (BuildArch: noarch)?'
+
+package_epoch:
+  type: int
+  default: 0
+  help: >-
+    Epoch for the package. Use a non-zero value only to outrank a
+    distribution package whose version is higher than the one built here;
+    0 omits the Epoch: tag entirely.
+
+license_id:
+  type: str
+  default: 'GPL-2.0-or-later'
+  help: "Upstream's SPDX licence identifier, for License: in the spec"
+  placeholder: 'e.g. MIT'
+
+target_fedora:
+  type: bool
+  default: true
+  help: 'Build and test for Fedora?'
+
+fedora_release:
+  type: str
+  default: '43'
+  help: 'Fedora release to target'
+  when: '{{ target_fedora }}'
+
+fedora_image:
+  type: str
+  default: 'registry.fedoraproject.org/fedora:{{ fedora_release }}'
+  help: >-
+    Fedora container image. Prefer pinning by digest once the repository is
+    established: registry.fedoraproject.org/fedora@sha256:...
+  when: '{{ target_fedora }}'
+
+target_rocky:
+  type: bool
+  default: true
+  help: 'Build and test for Rocky Linux?'
+
+rocky_release:
+  type: str
+  default: '10'
+  help: 'Rocky Linux release to target'
+  when: '{{ target_rocky }}'
+
+rocky_image:
+  type: str
+  default: 'quay.io/rockylinux/rockylinux:{{ rocky_release }}'
+  help: >-
+    Rocky container image. quay.io rather than docker.io, which rate-limits
+    anonymous pulls from shared CI runner addresses. Prefer a digest pin.
+  when: '{{ target_rocky }}'
+
+maintainer_name:
+  type: str
+  default: 'Example Maintainer'
+  help: 'Packager name, used in the spec changelog'
+  placeholder: 'e.g. Jane Smith'
+
+maintainer_email:
+  type: str
+  default: 'maintainer@example.com'
+  help: 'Packager email, used in the spec changelog'
+  placeholder: 'e.g. jane@example.com'
+
+changelog_date:
+  type: str
+  default: "{{ '%a %b %d %Y' | strftime }}"
+  help: 'Date for the initial changelog entry (RPM format)'

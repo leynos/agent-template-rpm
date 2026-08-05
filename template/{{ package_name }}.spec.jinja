@@ -1,0 +1,74 @@
+Name:           {{ package_name }}
+Version:        {{ upstream_version }}
+Release:        1%{?dist}
+{% if package_epoch and package_epoch > 0 -%}
+# Epoch outranks the distribution package, whose version is higher than the
+# one built here. Never lower it: a package's epoch may only ever increase.
+Epoch:          {{ package_epoch }}
+{% endif -%}
+Summary:        {{ package_summary }}
+
+License:        {{ license_id }}
+URL:            {{ upstream_url }}
+Source0:        {{ source_url }}
+
+{% if is_noarch -%}
+BuildArch:      noarch
+{% endif -%}
+{% if build_system == 'autotools' -%}
+BuildRequires:  make
+BuildRequires:  gcc
+{% elif build_system == 'cmake' -%}
+BuildRequires:  cmake
+BuildRequires:  make
+BuildRequires:  gcc
+{% elif build_system == 'meson' -%}
+BuildRequires:  meson
+BuildRequires:  ninja-build
+BuildRequires:  gcc
+{% else -%}
+# TODO: list the build dependencies upstream needs. `dnf builddep` reads
+# these, so the container build fails fast when one is missing.
+BuildRequires:  make
+{% endif %}
+%description
+{{ package_description }}
+
+%prep
+%autosetup
+
+%build
+{% if build_system == 'autotools' -%}
+%configure
+%make_build
+{% elif build_system == 'cmake' -%}
+%cmake
+%cmake_build
+{% elif build_system == 'meson' -%}
+%meson
+%meson_build
+{% else -%}
+# TODO: replace with the upstream build invocation.
+%make_build
+{% endif %}
+%install
+{% if build_system == 'autotools' -%}
+%make_install
+{% elif build_system == 'cmake' -%}
+%cmake_install
+{% elif build_system == 'meson' -%}
+%meson_install
+{% else -%}
+# TODO: replace with the upstream install invocation.
+%make_install DESTDIR=%{buildroot}
+{% endif %}
+%files
+%license COPYING
+%doc README
+# TODO: list the installed payload. `rpmbuild` fails on both unpackaged and
+# missing files, so this list is the specification of what ships.
+%{_bindir}/{{ package_name }}
+
+%changelog
+* {{ changelog_date }} {{ maintainer_name }} <{{ maintainer_email }}> - {% if package_epoch and package_epoch > 0 %}{{ package_epoch }}:{% endif %}{{ upstream_version }}-1
+- Initial package of {{ upstream_version }}

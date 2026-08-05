@@ -1,0 +1,72 @@
+# {{ project_name }}
+
+*{{ package_summary }} — packaged as an RPM{% if target_fedora and target_rocky %} for Fedora {{ fedora_release }} and Rocky Linux {{ rocky_release }}{% elif target_fedora %} for Fedora {{ fedora_release }}{% elif target_rocky %} for Rocky Linux {{ rocky_release }}{% endif %}.*
+
+This repository builds [{{ package_name }} {{ upstream_version }}]({{ upstream_url }})
+from its upstream release tarball inside a podman container, publishes the
+packages atomically, and tests the result properly — in containers, with
+`tmt`, before it goes anywhere near a real system.
+
+______________________________________________________________________
+
+## Quick start
+
+### Requirements
+
+- podman (builds and tests run in containers)
+- tmt ≥ 1.38
+- curl (fetches the upstream release tarball)
+- sha256sum (coreutils; verifies the tarball checksum)
+- make
+- python3 (the bounded state-space check; standard library only)
+
+### Build and test
+
+```shell
+# Host-side checks: no network, no container runtime
+make unit
+
+# Build the RPMs
+make rpms
+
+# Build and run the full test suite, one podman container per plan
+make test
+```
+
+### Install
+
+```shell
+sudo dnf install ./dist/{% if target_fedora %}fedora-{{ fedora_release }}{% else %}rocky-{{ rocky_release }}{% endif %}/{{ package_name }}-{{ upstream_version }}-1*.rpm
+```
+
+______________________________________________________________________
+
+## How it works
+
+- The upstream tarball is pinned by sha256 and cached in `.build/`. Reuse is
+  gated on the checksum, not on the file merely existing.
+- Each build stages its packages in a private directory and publishes them
+  to `dist/<target>/` in one atomic step, so nothing ever reads a
+  half-written output directory. A build that produced an incomplete set
+  refuses to publish and leaves the previous one in place.
+- Concurrent builds, and `make clean`, are serialized with file locks.
+- `make unit` covers all of that on the host with no network and no
+  container runtime; `make test` then builds for real and runs the `tmt`
+  plans in containers.
+
+______________________________________________________________________
+
+## Learn more
+
+- [User's guide](docs/users-guide.md): installing the packages and upgrade
+  behaviour.
+- [Developer's guide](docs/developers-guide.md): repository layout, the
+  build and publication model, locking, diagnostics, and the CI/release
+  workflow.
+
+______________________________________________________________________
+
+## Licence
+
+The packaged software is {{ license_id }}, matching upstream
+[{{ package_name }}]({{ upstream_url }}).

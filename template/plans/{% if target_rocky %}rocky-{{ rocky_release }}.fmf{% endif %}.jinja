@@ -1,0 +1,14 @@
+summary: Install and test on Rocky Linux {{ rocky_release }}
+context:
+  distro: rocky-{{ rocky_release }}
+discover:
+  how: fmf
+provision:
+  how: container
+  image: {{ rocky_image }}
+prepare:
+  - name: install-built-rpms
+    how: install
+    directory: dist/rocky-{{ rocky_release }}
+execute:
+  how: tmt
