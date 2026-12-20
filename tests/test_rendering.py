@@ -84,19 +84,27 @@ def test_comments_and_deferred_work_policy(
         "Refactor avoidable complexity rather than documenting it.",
         "Do not narrate the implementation or rationalize remediable deficiencies.",
         "prefer a proportionate enforcement mechanism.",
-        "Every actionable `TODO`, `FIXME`, `HACK`, `XXX`, or equivalent marker "
-        "must reference an open issue in the repository's issue tracker.",
+        (
+            "Every actionable `TODO`, `FIXME`, `HACK`, `XXX`, or equivalent marker "
+            "must reference an open issue in the repository's issue tracker."
+        ),
         "An external issue reference does not replace a local tracking issue.",
-        "Required diagnostic suppressions must carry a specific justification, "
-        "not a spurious `TODO` or `FIXME`.",
+        (
+            "Required diagnostic suppressions must carry a specific justification, "
+            "not a spurious `TODO` or `FIXME`."
+        ),
         "Temporary suppressions must reference a local issue tracking their removal.",
-        "Remove obsolete markers and retire resolved workarounds when the "
-        "supported dependency and toolchain ranges permit.",
+        (
+            "Remove obsolete markers and retire resolved workarounds when the "
+            "supported dependency and toolchain ranges permit."
+        ),
         "Reconcile closed or superseded local issues against the implementation.",
         "Do not expand an unrelated change merely to eliminate comments.",
         "Confirm that they comply with the comments and deferred-work policy.",
-        "Temporary diagnostic exceptions and upstream workarounds require open "
-        "local issues;",
+        (
+            "Temporary diagnostic exceptions and upstream workarounds require open "
+            "local issues;"
+        ),
     )
     for clause in required:
         assert clause in normalized, f"missing rendered policy clause: {clause}"
