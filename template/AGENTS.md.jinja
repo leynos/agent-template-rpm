@@ -11,6 +11,40 @@ Read `docs/developers-guide.md` before changing the build or publication
 machinery. It documents the ownership model, the locking, the structured
 diagnostics, and why the fallback publication path is not atomic.
 
+## Comments and deferred work
+
+- **Code before commentary.** Use expressive names, coherent abstractions,
+  explicit domain models, and enforceable contracts in preference to
+  explanatory prose. Refactor avoidable complexity rather than documenting it.
+- **Document irreducible rationale.** Preserve useful explanations of external
+  constraints, contractual semantics, safety obligations, mathematical
+  reasoning, and substantive design decisions. Do not narrate the
+  implementation or rationalize remediable deficiencies.
+- **Enforce invariants.** Where a comment describes a requirement that types,
+  ownership, encapsulation, validation, tests, or static analysis could
+  enforce, prefer a proportionate enforcement mechanism.
+- **Track deferred work locally.** Every actionable `TODO`, `FIXME`, `HACK`,
+  `XXX`, or equivalent marker must reference an open issue in the repository's
+  issue tracker. Reuse existing issues where applicable. Do not use comments as
+  a backlog.
+- **Track external blockers locally.** An external issue reference does not
+  replace a local tracking issue. Record the external dependency, its impact,
+  and the conditions under which the workaround can be removed.
+- **Distinguish exceptions from deferred fixes.** Required diagnostic
+  suppressions must carry a specific justification, not a spurious `TODO` or
+  `FIXME`. Temporary suppressions must reference a local issue tracking their
+  removal. Address the underlying deficiency rather than suppressing valid
+  diagnostics.
+- **Reconcile action markers.** When modifying affected code or upgrading
+  dependencies, verify associated tracking issues. Remove obsolete markers and
+  retire resolved workarounds when the supported dependency and toolchain
+  ranges permit. Reconcile closed or superseded local issues against the
+  implementation.
+- **Respect scope.** Resolve deficiencies within the authorized scope. Record
+  substantial out-of-scope findings as separate, locally tracked work;
+  consolidate trivial related findings. Do not expand an unrelated change
+  merely to eliminate comments.
+
 ## Gates
 
 Run the host-side checks after any change to `scripts/`:
@@ -58,6 +92,24 @@ make test 2>&1 | tee /tmp/test-{{ package_name }}-$(git branch --show-current).o
   must leave the previous output in place.
 - Tests must be deterministic. Drive concurrency with FIFO handshakes, not
   timing sleeps.
+
+## Packaging diagnostics and review
+
+- Address valid ShellCheck, rpmlint, actionlint and other diagnostic findings
+  at their source. Use the narrowest supported rule and scope for a necessary
+  exception, with a specific justification. Do not introduce blanket ignores
+  or mask failures to pass a gate.
+- Distinguish a distribution or toolchain limitation from a remediable
+  packaging defect. Temporary diagnostic exceptions and upstream workarounds
+  require open local issues; retain them until the fixed version is available
+  and supported on every affected target.
+- Verify packaging invariants with spec declarations, build checks, host-side
+  tests and `tmt` plans rather than relying on comments. Preserve rationale
+  for externally imposed constraints and safety requirements.
+- Before review, inspect the complete diff, including tests and documentation.
+  Inspect new and modified comments, action markers, workarounds, and
+  diagnostic suppressions. Confirm that they comply with the comments and
+  deferred-work policy.
 
 ## Updating the packaged version
 

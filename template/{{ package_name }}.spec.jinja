@@ -27,8 +27,8 @@ BuildRequires:  meson
 BuildRequires:  ninja-build
 BuildRequires:  gcc
 {% else -%}
-# TODO: list the build dependencies upstream needs. `dnf builddep` reads
-# these, so the container build fails fast when one is missing.
+# Custom-build setup: package-specific BuildRequires belong here.
+# See the initial packaging checklist in docs/developers-guide.md.
 BuildRequires:  make
 {% endif %}
 %description
@@ -48,7 +48,7 @@ BuildRequires:  make
 %meson
 %meson_build
 {% else -%}
-# TODO: replace with the upstream build invocation.
+# Custom-build setup: upstream build invocation placeholder.
 %make_build
 {% endif %}
 %install
@@ -59,14 +59,14 @@ BuildRequires:  make
 {% elif build_system == 'meson' -%}
 %meson_install
 {% else -%}
-# TODO: replace with the upstream install invocation.
+# Custom-build setup: upstream install invocation placeholder.
 %make_install DESTDIR=%{buildroot}
 {% endif %}
 %files
 %license COPYING
 %doc README
-# TODO: list the installed payload. `rpmbuild` fails on both unpackaged and
-# missing files, so this list is the specification of what ships.
+# Initial package setup: payload list placeholder. See the packaging
+# checklist in docs/developers-guide.md. rpmbuild validates this list.
 %{_bindir}/{{ package_name }}
 
 %changelog
