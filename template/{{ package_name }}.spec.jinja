@@ -10,7 +10,8 @@ Summary:        {{ package_summary }}
 
 License:        {{ license_id }}
 URL:            {{ upstream_url }}
-Source0:        {{ source_url }}
+# The build script caches the upstream archive under this local name.
+Source0:        %{name}-%{version}.{{ source_archive_extension }}
 
 {% if is_noarch -%}
 BuildArch:      noarch

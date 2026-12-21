@@ -9,6 +9,7 @@ it.
 from __future__ import annotations
 
 import re
+import subprocess
 from pathlib import Path
 
 from pytest_copier.plugin import CopierFixture
@@ -140,3 +141,43 @@ def test_smoke_uses_rpm_file_states(tmp_path: Path, copier: CopierFixture) -> No
     smoke = read(project, "tests/smoke/test.sh")
     assert "FILESTATES" in smoke
     assert '[ "$state" = normal ] || continue' in smoke
+
+
+def test_binary_copy_failure_reaches_the_container(
+    tmp_path: Path, copier: CopierFixture
+) -> None:
+    """One failed copy must fail staging even if another RPM was copied."""
+    project = render(tmp_path, copier)
+    script = read(project, "scripts/build-rpm.sh")
+    copy = next(line for line in script.splitlines() if 'find "${topdir}/RPMS"' in line)
+    rpms = tmp_path / "RPMS"
+    rpms.mkdir()
+    (rpms / "good.rpm").touch()
+    (rpms / "blocked.rpm").touch()
+    (tmp_path / "out" / "blocked.rpm").mkdir(parents=True)
+    result = subprocess.run(
+        ["bash", "-c", "topdir=.\n" + copy.replace("/out/", "./out/")],
+        cwd=tmp_path,
+        check=False,
+    )
+    assert (tmp_path / "out" / "good.rpm").is_file()
+    assert result.returncode != 0
+
+
+def test_source_name_matches_cache_for_tag_archive(
+    tmp_path: Path, copier: CopierFixture
+) -> None:
+    """A tag archive can have a different basename from the cached source."""
+    project = render(
+        tmp_path,
+        copier,
+        source_url="https://example.org/archive/v3.2.1.tar.gz",
+        source_archive_extension="tar.gz",
+    )
+    spec = read(project, "widget-tools.spec")
+    source = next(
+        line.split()[1] for line in spec.splitlines() if line.startswith("Source0:")
+    )
+    local = source.replace("%{name}", "widget-tools").replace("%{version}", "3.2.1")
+    assert f"UPSTREAM_TARBALL := {local}" in read(project, "Makefile")
+    assert local in read(project, "scripts/tests/test-build-rpm.sh")

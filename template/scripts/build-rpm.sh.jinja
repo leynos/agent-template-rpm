@@ -245,7 +245,7 @@ build_in_container() {
             cp /work/*.tar.* "${topdir}/SOURCES/"
             rpmbuild --define "_topdir ${topdir}" -ba "/work/${SPEC_FILE}"
             mkdir -p /out/srpm
-            find "${topdir}/RPMS" -name "*.rpm" -exec cp {} /out/ \;
+            find "${topdir}/RPMS" -name "*.rpm" -exec cp -t /out/ {} +
             cp "${topdir}"/SRPMS/*.src.rpm /out/srpm/
             ls -l /out /out/srpm
         '; then

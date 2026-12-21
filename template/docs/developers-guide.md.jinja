@@ -198,10 +198,20 @@ ______________________________________________________________________
 
 ## Updating the packaged version
 
-1. Change `Version:` in `{{ package_name }}.spec` and reset `Release:` to 1.
-2. Change `VERSION` in `scripts/build-rpm.sh`.
-3. Run `make checksum` and paste the new value into `TARBALL_SHA256`.
-4. Update the package identity constants at the top of
-   `scripts/tests/test-build-rpm.sh` and in `scripts/tests/model_check.py`.
-5. Add a `%changelog` entry.
-6. Run `make test`.
+1. Change `Version:` in `{{ package_name }}.spec`, reset `Release:` to
+   `1%{?dist}` and add a `%changelog` entry. `Source0` follows the spec
+   version automatically. If the archive format changes, update its suffix
+   here and in the tarball names below.
+2. Update `UPSTREAM_URL` and `UPSTREAM_TARBALL` in `Makefile` before
+   running `make checksum`. The URL must point to the new release and the
+   local filename must match the expanded `Source0`.
+3. Set `VERSION` in `scripts/build-rpm.sh`. Check that `TARBALL_URL` resolves
+   to the same URL as the Makefile and that `tarball` matches the local
+   filename. Run `make checksum` and paste the digest into `TARBALL_SHA256`
+   in the script.
+4. Update the package identity constants in `scripts/tests/test-build-rpm.sh`
+   and `scripts/tests/model_check.py`.
+5. Update `expected_evr` in both `tests/smoke/test.sh` and
+   `tests/upgrade/test.sh`, retaining any epoch prefix.
+6. Refresh the version and installation examples in `README.md`,
+   `AGENTS.md` and `docs/users-guide.md`. Run `make test`.
