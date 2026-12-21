@@ -1,0 +1,10 @@
+build_event event=activity_lock_acquired target build_id=<redacted> elapsed_seconds=<redacted>
+build_event event=cache_miss target build_id=<redacted> elapsed_seconds=<redacted> tarball
+build_event event=download_start target build_id=<redacted> elapsed_seconds=<redacted> tarball
+build_event event=cache_published target build_id=<redacted> elapsed_seconds=<redacted> tarball
+build_event event=staging_created target build_id=<redacted> elapsed_seconds=<redacted>
+build_event event=container_build_start target build_id=<redacted> elapsed_seconds=<redacted>
+build_event event=validation_ok target build_id=<redacted> elapsed_seconds=<redacted> binaries srpms
+build_event event=publication_lock_acquired target build_id=<redacted> elapsed_seconds=<redacted>
+build_event event=published target build_id=<redacted> elapsed_seconds=<redacted> mode
+build_event event=build_complete target build_id=<redacted> elapsed_seconds=<redacted>

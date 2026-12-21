@@ -1,0 +1,10 @@
+#!/bin/bash
+# rpmlint must report no errors against the installed package. Warnings are
+# left visible but do not fail: many are stylistic and distribution-specific.
+set -euxo pipefail
+
+# --installed inspects the rpmdb rather than a file on disk, so this works
+# after the plan's prepare step without knowing where the RPM came from.
+rpmlint --installed {{ package_name }}
+
+echo "RPMLINT OK"

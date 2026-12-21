@@ -1,0 +1,11 @@
+summary: rpmlint the installed package
+test: ./test.sh
+require:
+  - rpmlint
+duration: 10m
+{% if target_rocky %}
+adjust:
+  - enabled: false
+    when: distro == rocky-{{ rocky_release }}
+    because: rpmlint is not available in Rocky Linux base repositories
+{% endif %}
