@@ -207,7 +207,9 @@ artefact.
 test matrix, then a `release` job — the only one with `contents: write` —
 collects every `*.rpm`, generates a `SHA256SUMS` manifest, and publishes
 them with `gh release create`. A tag containing `pre`, `rc`, `alpha` or
-`beta` is marked as a pre-release. The tag name is read from
+`beta` is marked as a pre-release. The check deliberately matches lowercase
+substrings anywhere, so even `v1.0.0-source` matches `rc`. Avoid those
+substrings in stable tags. The tag name is read from
 `GITHUB_REF_NAME` rather than interpolated from `github.ref`, to avoid shell
 injection via a crafted tag name.
 
