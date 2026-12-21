@@ -102,38 +102,14 @@ cache_file=${cache_dir}/${tarball}.${tarball_sha256}
 download_tmp=
 staging_dir=
 
-# Only accept a single log-safe field from the caller.
-build_id=${BUILD_ID:-}
-if [[ ! ${build_id} =~ ^[a-zA-Z0-9._-]+$ ]]; then
-    build_id="$$-${RANDOM}"
-fi
-
-# Encode every field centrally using shell-compatible quoting.
-log_event() {
-    local event=$1 field key value
-    shift
-    printf 'build_event'
-    for field in "event=${event}" "target=${target_name}" "build_id=${build_id}" \
-        "elapsed_seconds=${SECONDS}" "$@"; do
-        key=${field%%=*}
-        value=${field#*=}
-        printf ' %s=%q' "${key}" "${value}"
-    done
-    printf '\n'
-}
-
-# Strip anything secret-bearing out of text captured from another command
-# before it is logged: URL userinfo, and query strings.
-redact_secrets() {
-    sed -E -e 's#([a-zA-Z][a-zA-Z0-9+.-]*://)[^/[:space:]]*@#\1REDACTED@#g' \
-        -e 's#\?[^[:space:]]*#?REDACTED#g'
-}
-
-die() {
-    log_event build_failed "detail=$*"
-    echo "$0: $*" >&2
-    exit 1
-}
+# shellcheck source=scripts/lib/diagnostics.bash
+source "${repo_root}/scripts/lib/diagnostics.bash"
+# shellcheck source=scripts/lib/fetch.bash
+source "${repo_root}/scripts/lib/fetch.bash"
+# shellcheck source=scripts/lib/container.bash
+source "${repo_root}/scripts/lib/container.bash"
+# shellcheck source=scripts/lib/publish.bash
+source "${repo_root}/scripts/lib/publish.bash"
 
 # Remove only this invocation's own scratch: the part-downloaded tarball and
 # the staging directory. Idempotent, because the INT and TERM handlers fall
@@ -174,201 +150,10 @@ acquire_activity_lock() {
     log_event activity_lock_acquired
 }
 
-# True when $1 exists and matches the expected checksum.
-checksum_matches() {
-    [[ -f $1 ]] || return 1
-    echo "${tarball_sha256}  $1" | "${SHA256SUM}" -c --status -
-}
-
-# Fetch the upstream tarball into the shared cache, leaving a file at
-# "${cache_file}" whose checksum matches ${tarball_sha256}.
-#
-# The cache is shared between targets and between concurrent runs: two make
-# invocations, or two direct calls to this script, can reach here at once.
-# Downloading to a per-invocation temporary file and publishing it with a
-# single rename keeps that safe — concurrent runs cannot truncate each
-# other's download or expose a partial file under the final name. Reuse is
-# gated on the checksum rather than on mere presence, so a file left behind
-# by an interrupted run is re-fetched instead of failing the build.
-fetch_tarball() {
-    [[ -n ${tarball_sha256} ]] ||
-        die "no upstream checksum is set; run 'make checksum' and paste the value into TARBALL_SHA256"
-
-    [[ ${tarball_sha256} =~ ^[[:xdigit:]]{64}$ ]] ||
-        die "the upstream checksum must contain 64 hexadecimal digits"
-
-    mkdir -p "${cache_dir}"
-
-    if checksum_matches "${cache_file}"; then
-        log_event cache_hit "tarball=${tarball}"
-        return
-    fi
-    log_event cache_miss "tarball=${tarball}"
-
-    # The URL is never logged: it is overridable and may carry userinfo or a
-    # query token. The filename is enough to identify what is being fetched.
-    log_event download_start "tarball=${tarball}"
-    download_tmp=$(mktemp "${cache_dir}/${tarball}.XXXXXX")
-    local curl_stderr
-    if ! curl_stderr=$("${CURL}" -fsSL -o "${download_tmp}" "${tarball_url}" 2>&1 >/dev/null); then
-        die "download of ${tarball} failed: $(redact_secrets <<<"${curl_stderr}" | tr '\n' ' ')"
-    fi
-    if ! checksum_matches "${download_tmp}"; then
-        log_event checksum_failed "tarball=${tarball}"
-        die "checksum mismatch for downloaded ${tarball}"
-    fi
-    mv -f "${download_tmp}" "${cache_file}"
-    download_tmp=
-    log_event cache_published "tarball=${tarball}"
-}
-
-# Build the spec against the cached tarball inside a throwaway container,
-# writing the packages to a staging directory owned by this invocation. The
-# published directory is deliberately not mounted: nothing outside this
-# script ever sees a half-populated output directory.
-build_in_container() {
-    mkdir -p "${STAGING_ROOT}"
-    staging_dir=$(mktemp -d "${STAGING_ROOT}/${target_name}.XXXXXX")
-    log_event staging_created
-
-    log_event container_build_start
-    # The single-quoted script below is expanded by the container's shell,
-    # not this one, so its ${...} references must survive unexpanded.
-    # shellcheck disable=SC2016
-    if ! "${PODMAN}" run --rm \
-        -v "${repo_root}/${spec_file}:/work/${spec_file}:ro,z" \
-        -v "${cache_file}:/work/${tarball}:ro,z" \
-        -v "${staging_dir}:/out:z" \
-        -e "SPEC_FILE=${spec_file}" \
-        "${image}" \
-        bash -c '
-            set -euo pipefail
-            dnf -y install rpm-build make "dnf-command(builddep)"
-            dnf -y builddep "/work/${SPEC_FILE}"
-            topdir=/work/rpmbuild
-            mkdir -p "${topdir}/SOURCES"
-            cp /work/*.tar.* "${topdir}/SOURCES/"
-            rpmbuild --define "_topdir ${topdir}" -ba "/work/${SPEC_FILE}"
-            mkdir -p /out/srpm
-            find "${topdir}/RPMS" -name "*.rpm" -exec cp -t /out/ {} +
-            cp "${topdir}"/SRPMS/*.src.rpm /out/srpm/
-            ls -l /out /out/srpm
-        '; then
-        log_event container_build_failed
-        die "the container build for ${target_name} failed; see the output above"
-    fi
-}
-
-# Refuse to publish anything but a complete set. A build that produced only
-# some of its packages must leave the previous output in place rather than
-# replace it with something the tmt plans and the release job would then
-# treat as the build's full result.
-validate_staging() {
-    local binaries srpms missing=()
-
-    binaries=$(find "${staging_dir}" -maxdepth 1 -type f -name '*.rpm' | wc -l || true)
-    srpms=$(find "${staging_dir}/srpm" -maxdepth 1 -type f \
-        -name '*.src.rpm' 2>/dev/null | wc -l || true)
-
-    [[ ${binaries} -ge 1 ]] || missing+=('at least one binary RPM')
-    [[ ${srpms} -ge 1 ]] || missing+=('the source RPM')
-
-    if [[ ${#missing[@]} -ne 0 ]]; then
-        log_event validation_failed "binaries=${binaries}" "srpms=${srpms}" \
-            "detail=missing ${missing[*]}"
-        die "incomplete build for ${target_name}, missing: ${missing[*]}"
-    fi
-    log_event validation_ok "binaries=${binaries}" "srpms=${srpms}"
-}
-
-# Replace the published directory with the staged one under an exclusive
-# per-target lock.
-#
-# `mv -T --exchange` (renameat2 RENAME_EXCHANGE) swaps the two directories in
-# one atomic step, so a reader of <outdir> sees either the whole previous set
-# or the whole new one. Hosts without it — coreutils older than 9.5, or a
-# filesystem that does not implement the call — take the fallback path, which
-# is NOT atomic: it moves the previous output aside and then moves staging
-# into place, so <outdir> is briefly absent during a normal swap. No partial
-# or mixed set is ever visible either way.
-#
-# If the fallback's promotion fails, the previous output is rolled back into
-# place and the build exits non-zero. If the rollback itself fails, the build
-# still exits non-zero and the previous complete output is left at
-# <staging>.previous, which cleanup deliberately does not remove.
-publish_staging() {
-    local published_fd previous fallback_reason
-    mkdir -p "${LOCK_DIR}" "$(dirname "${outdir_path}")"
-    exec {published_fd}>"${LOCK_DIR}/publish-${target_name}.lock"
-    "${FLOCK}" -x "${published_fd}"
-    log_event publication_lock_acquired
-
-    if [[ ! -e ${outdir_path} ]]; then
-        # First publication: a plain rename into a free name is atomic.
-        mv -T "${staging_dir}" "${outdir_path}"
-        log_event published mode=first
-        exec {published_fd}>&-
-        return
-    fi
-
-    if [[ ${PUBLISH_EXCHANGE} != never ]] &&
-        mv -T --exchange "${staging_dir}" "${outdir_path}" 2>/dev/null; then
-        # staging_dir now holds the superseded set; cleanup drops it.
-        log_event published mode=exchange
-        exec {published_fd}>&-
-        return
-    fi
-
-    if [[ ${PUBLISH_EXCHANGE} == never ]]; then
-        fallback_reason=exchange_disabled
-    else
-        fallback_reason=exchange_unsupported
-    fi
-
-    previous="${staging_dir}.previous"
-    mv -T "${outdir_path}" "${previous}" ||
-        die "could not move the previous output of ${target_name} aside"
-
-    if "${PUBLISH_MV}" -T "${staging_dir}" "${outdir_path}"; then
-        rm -rf "${previous}"
-        log_event published mode=fallback "fallback_reason=${fallback_reason}"
-        exec {published_fd}>&-
-        return
-    fi
-
-    log_event publish_fallback_failed "fallback_reason=${fallback_reason}"
-    log_event rollback_start "recoverable_path=${previous}"
-    if "${PUBLISH_MV}" -T "${previous}" "${outdir_path}"; then
-        log_event rollback_ok
-        exec {published_fd}>&-
-        die "publication of ${target_name} failed; the previous complete output has been restored"
-    fi
-
-    log_event rollback_failed "recoverable_path=${previous}"
-    exec {published_fd}>&-
-    die "publication of ${target_name} failed and the rollback failed; the previous complete output is preserved at ${previous}"
-}
-
-# Test-only seam. Announces that this build has staged and validated a
-# complete set and is about to contend for the publication lock, then blocks
-# until released. It is inert unless PREPUBLISH_ANNOUNCE_FIFO is set, which
-# no real build sets, and it changes nothing else: the activity lock is still
-# held and the staged output is still unpublished while it waits. It exists
-# so scripts/tests/test-build-rpm.sh can hold two builds of the same target
-# at exactly this point and then release them into the publication lock
-# together.
-prepublish_barrier() {
-    [[ -n ${PREPUBLISH_ANNOUNCE_FIFO:-} ]] || return 0
-    echo staged >"${PREPUBLISH_ANNOUNCE_FIFO}"
-    [[ -n ${PREPUBLISH_WAIT_FIFO:-} ]] || return 0
-    read -r _ <"${PREPUBLISH_WAIT_FIFO}"
-}
-
 acquire_activity_lock
 fetch_tarball
 build_in_container
 validate_staging
-prepublish_barrier
 publish_staging
 
 log_event build_complete

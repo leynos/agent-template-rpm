@@ -1,4 +1,9 @@
-"""The generated model retains lock ownership and reaps cancellation probes."""
+"""The generated model retains lock ownership and reaps cancellation probes.
+
+These tests load scripts/tests/model_check.py rendered from
+template/scripts/tests/model_check.py.jinja to exercise lock ownership,
+cancellation cleanup and fault reporting independently of the shell suite.
+"""
 
 from __future__ import annotations
 
@@ -80,9 +85,7 @@ def test_cancellation_always_reaps_process_group(
     assert kill_group.call_args.args == (process.pid, signal.SIGKILL), (
         "Descendants survived"
     )
-    assert process.communicate.call_args.args == (), (
-        "Probe was not reaped after cleanup"
-    )
+    process.communicate.assert_called_with()
 
 
 def test_model_reports_seeded_lock_violation(

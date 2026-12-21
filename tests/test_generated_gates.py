@@ -37,7 +37,7 @@ def test_generated_shell_is_clean(tmp_path: Path, copier: CopierFixture) -> None
     )
     assert scripts, "no shell scripts were generated"
     result = subprocess.run(
-        ["shellcheck", "-S", "style", *scripts],
+        ["shellcheck", "-x", "-S", "style", *scripts],
         cwd=project.path,
         check=False,
         capture_output=True,

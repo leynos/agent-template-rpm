@@ -1,4 +1,9 @@
-"""Build diagnostics preserve values containing shell punctuation."""
+"""Build diagnostics preserve values containing shell punctuation.
+
+A curl stub drives template/scripts/build-rpm.sh.jinja after rendering.
+The failure occurs before Podman starts. Parsing target, build_id,
+elapsed_seconds and detail checks the contract with CI log consumers.
+"""
 
 from __future__ import annotations
 
@@ -26,7 +31,8 @@ def test_diagnostic_fields_preserve_spaces_and_quotes(
     result = subprocess.run(
         ["bash", "scripts/build-rpm.sh", "fixture", "dist/test target"],
         cwd=root,
-        env=os.environ | {"CURL": str(curl)},
+        env=os.environ
+        | {"CURL": str(curl), "BUILD_ID": "probe", "BUILD_ELAPSED_SECONDS": "17"},
         capture_output=True,
         text=True,
         check=False,
@@ -39,5 +45,9 @@ def test_diagnostic_fields_preserve_spaces_and_quotes(
     ]
     assert events, "The failed download must emit build events"
     assert all(event["target"] == "test target" for event in events), result.stdout
+    assert all(
+        event["elapsed_seconds"] == "17" and event["build_id"] == "probe"
+        for event in events
+    ), result.stdout
     failure = next(event for event in events if event["event"] == "build_failed")
     assert 'failure with "quotes" and spaces' in failure["detail"], result.stdout

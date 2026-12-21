@@ -30,8 +30,9 @@ endif
 
 # The test targets share podman resources, so keep them ordered within a
 # single make process. Cross-process safety does not rely on this: the
-# tarball cache is checksum-gated, output is published atomically under a
-# per-target lock, and clean takes the activity lock exclusively.
+# tarball cache is checksum-gated, a per-target lock protects publication, and
+# clean takes the activity lock exclusively. Exchange is atomic. The recoverable
+# fallback briefly leaves the output path absent.
 .NOTPARALLEL:
 
 all: test

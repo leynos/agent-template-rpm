@@ -55,6 +55,13 @@ ______________________________________________________________________
 
 ## Build flow
 
+The entry point sources Bash libraries from `scripts/lib/`. Keep that
+directory alongside the script. The fetch, container and publish libraries
+handle the cache, staged build and locked replacement respectively.
+The diagnostics library accepts a log-safe `BUILD_ID` and an optional
+`BUILD_ELAPSED_SECONDS` override for deterministic tests. The test suite uses
+a stub lock command to coordinate publication races.
+
 `scripts/build-rpm.sh <image> <outdir>` builds the package for one target
 and publishes it. It is organized into five functions, called in order from
 the bottom of the script.
@@ -149,7 +156,7 @@ makes the CI log safe to upload as an artefact.
 
 Every external command and pinned input can be overridden from the
 environment: `CURL`, `SHA256SUM`, `PODMAN`, `FLOCK`, `PUBLISH_MV`,
-`BUILD_ID`, `VERSION`, `TARBALL_URL`, `TARBALL_SHA256`, `CACHE_DIR`, `LOCK_DIR`,
+`BUILD_ID`, `BUILD_ELAPSED_SECONDS`, `VERSION`, `TARBALL_URL`, `TARBALL_SHA256`, `CACHE_DIR`, `LOCK_DIR`,
 `STAGING_ROOT` and `PUBLISH_EXCHANGE`. Real builds override none of them;
 the seams exist so the host-side tests can drive the script with stubs and a
 local fixture, with no network and no container runtime. `scripts/clean.sh`

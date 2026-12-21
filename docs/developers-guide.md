@@ -26,8 +26,18 @@ ______________________________________________________________________
 Makefile (currently 1.48.0). Refreshing the shared en-GB-oxendict dictionary
 needs network access. A valid cached copy permits the check to run offline.
 
-`scripts/typos_rollout.py` loads and merges dictionaries, refreshes the shared
-base, renders typos configuration and writes configuration files. Its
+`scripts/generate_typos_config.py` is the command-line entry point.
+`scripts/typos_rollout.py` re-exports the public API from four modules for the generator and tests.
+
+- `typos_dictionary.py` parses and merges dictionaries and renders configuration
+  with `merge_dictionaries`, `generate_word_mappings` and `render_typos_config`.
+- `typos_store.py` owns `load_cache`, `load_dictionary` and `write_config`,
+  including atomic dictionary and metadata persistence.
+- `typos_http.py` handles HTTPS requests and response validators.
+- `typos_refresh.py` owns `refresh_base`, local and remote freshness checks
+  and offline fallback.
+
+The
 untracked `.typos-oxendict-base.toml` file stores the shared dictionary, and
 `.typos-oxendict-base.json` stores its source and HTTP freshness metadata. A
 matching local source or matching HTTP validators avoid replacing the cache.
@@ -55,7 +65,11 @@ ______________________________________________________________________
   spec filename are produced.
 - `tests/`: `pytest-copier` tests that render projects and assert properties
   of the output.
-- `scripts/`: the shared en-GB-oxendict dictionary tooling.
+- `scripts/typos_rollout.py` re-exports the dictionary maintenance API.
+- `scripts/typos_dictionary.py` parses, merges and renders dictionaries.
+- `scripts/typos_store.py` reads and writes dictionaries and metadata.
+- `scripts/typos_http.py` handles HTTPS and response validators.
+- `scripts/typos_refresh.py` chooses between a refresh and cached data.
 - `typos.toml`: generated from the estate-wide dictionary and
   `typos.local.toml`. Add only narrow product-name or fixture exceptions to
   the overlay, then regenerate with `uv run scripts/generate_typos_config.py`.

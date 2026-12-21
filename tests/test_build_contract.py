@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,10 @@ def test_no_command_failure_is_masked(tmp_path: Path, copier: CopierFixture) -> 
     project = render(tmp_path, copier)
     for relative_path in (
         "scripts/build-rpm.sh",
+        "scripts/lib/fetch.bash",
+        "scripts/lib/container.bash",
+        "scripts/lib/publish.bash",
+        "scripts/lib/diagnostics.bash",
         "scripts/clean.sh",
         "tests/smoke/test.sh",
         "tests/upgrade/test.sh",
@@ -31,24 +36,10 @@ def test_no_command_failure_is_masked(tmp_path: Path, copier: CopierFixture) -> 
         for line in read(project, relative_path).splitlines():
             if "|| true" not in line or line.strip().startswith("#"):
                 continue
-            # Counting with find/wc is the one benign use: an empty result is
-            # a legitimate answer that the caller then asserts on.
-            assert "wc -l" in line, f"{relative_path}: masked failure: {line.strip()}"
+            pytest.fail(f"{relative_path}: masked failure: {line.strip()}")
 
 
-def test_package_identity_is_consistent_across_the_suites(
-    tmp_path: Path, copier: CopierFixture
-) -> None:
-    """Both host-side suites agree on the tarball and spec names."""
-    project = render(tmp_path, copier)
-    shell_suite = read(project, "scripts/tests/test-build-rpm.sh")
-    model_check = read(project, "scripts/tests/model_check.py")
-    assert "widget-tools-3.2.1.tar.xz" in shell_suite
-    assert "widget-tools.spec" in shell_suite
-    assert 'SPEC_FILE = "widget-tools.spec"' in model_check
-    assert 'VERSION = "3.2.1"' in model_check
-
-
+@pytest.mark.slow
 def test_the_archive_extension_is_threaded_through(
     tmp_path: Path, copier: CopierFixture
 ) -> None:
@@ -62,12 +53,40 @@ def test_the_archive_extension_is_threaded_through(
             "3.2.1/widget-tools-3.2.1.tar.gz"
         ),
     )
-    script = read(project, "scripts/build-rpm.sh")
-    assert 'tarball="widget-tools-${version}.tar.gz"' in script
-    shell_suite = read(project, "scripts/tests/test-build-rpm.sh")
-    assert "export TARBALL='widget-tools-3.2.1.tar.gz'" in shell_suite
-    model_check = read(project, "scripts/tests/model_check.py")
-    assert 'TARBALL = f"widget-tools-{VERSION}.tar.gz"' in model_check
+    result = subprocess.run(
+        ["make", "unit"], cwd=project.path, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    _check_download(
+        Path(project.path),
+        "3.2.1",
+        "widget-tools-3.2.1.tar.gz",
+        "https://github.com/example/widget-tools/releases/download/3.2.1/widget-tools-3.2.1.tar.gz",
+    )
+
+
+def _check_download(root: Path, version: str, archive: str, url: str) -> None:
+    """Capture curl arguments without fetching an upstream archive."""
+    curl = root / "curl-probe"
+    curl.write_text("""#!/bin/bash
+set -eu
+[[ $2 == -o ]]
+printf '%s\\n' "$3" "$4" > download
+exit 22
+""")
+    curl.chmod(0o755)
+    result = subprocess.run(
+        ["bash", "scripts/build-rpm.sh", "fixture", "dist/probe"],
+        cwd=root,
+        env=os.environ | {"VERSION": version, "CURL": str(curl)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0, "A failed curl probe must stop the build"
+    destination, actual_url = (root / "download").read_text().splitlines()
+    assert Path(destination).name.rsplit(".", 1)[0] == archive, destination
+    assert actual_url == url, actual_url
 
 
 def test_the_build_script_substitutes_its_own_version_into_the_url(
@@ -75,12 +94,12 @@ def test_the_build_script_substitutes_its_own_version_into_the_url(
 ) -> None:
     """Bumping VERSION alone changes what is fetched, with no second edit."""
     project = render(tmp_path, copier)
-    script = read(project, "scripts/build-rpm.sh")
-    url_line = next(
-        line for line in script.splitlines() if line.startswith(': "${TARBALL_URL:=')
+    _check_download(
+        Path(project.path),
+        "3.2.2",
+        "widget-tools-3.2.2.tar.xz",
+        "https://github.com/example/widget-tools/releases/download/3.2.2/widget-tools-3.2.2.tar.xz",
     )
-    assert "${version}" in url_line
-    assert "3.2.1" not in url_line
 
 
 def test_generated_suite_checks_runtime_build_failures(
@@ -106,15 +125,28 @@ def test_generated_suite_checks_runtime_build_failures(
     assert "BUILD-RPM UNIT TESTS OK (" in result.stdout
 
 
+@dataclass(frozen=True)
+class InstalledPackage:
+    """Describe the files on disk and the RPM query and verification results."""
+
+    files: tuple[str, ...] = ("payload",)
+    evr: str = "3.2.1-1"
+    verify_status: int = 0
+    verify_output: str = ""
+
+
 def _run_smoke_test(
     project_path: Path,
     tmp_path: Path,
     states: tuple[tuple[str, str, str], ...],
-    existing_files: tuple[str, ...],
+    package: InstalledPackage,
 ) -> subprocess.CompletedProcess[str]:
     """Run the rendered smoke script against a small rpm-query fixture."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
+    (tmp_path / "evr").write_text(package.evr)
+    (tmp_path / "verify-output").write_text(package.verify_output)
+    (tmp_path / "verify-status").write_text(str(package.verify_status))
     states_file = tmp_path / "rpm-states"
     installed_root = tmp_path / "installed"
     states_file.write_text(
@@ -124,7 +156,7 @@ def _run_smoke_test(
         ),
         encoding="utf-8",
     )
-    for relative in existing_files:
+    for relative in package.files:
         file_path = installed_root / relative
         file_path.parent.mkdir(parents=True, exist_ok=True)
         file_path.touch()
@@ -135,12 +167,14 @@ set -euo pipefail
 case ${1:-} in
     -q)
         if [[ ${2:-} == --qf && ${3:-} == '%{EVR}' ]]; then
-            printf '3.2.1-1\\n'
+            cat "$FIXTURES/evr"
         else
             cat "${RPM_TEST_STATES}"
         fi
         ;;
-    -V) exit 0 ;;
+    -V)
+        cat "$FIXTURES/verify-output"
+        exit "$(cat "$FIXTURES/verify-status")" ;;
     -ql) cut -d'|' -f1 "${RPM_TEST_STATES}" ;;
     *) exit 2 ;;
 esac
@@ -152,6 +186,7 @@ esac
         **os.environ,
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "RPM_TEST_STATES": str(states_file),
+        "FIXTURES": str(tmp_path),
     }
     return subprocess.run(
         ["bash", "tests/smoke/test.sh"],
@@ -163,19 +198,26 @@ esac
     )
 
 
-def test_smoke_fails_when_a_normal_file_is_missing(
-    tmp_path: Path, copier: CopierFixture
+@pytest.mark.parametrize(
+    ("path", "state"),
+    [
+        ("usr/bin/widget-tools", "normal"),
+        ("usr/share/man/widget.1", "not installed"),
+    ],
+)
+def test_smoke_requires_an_installed_file(
+    tmp_path: Path, copier: CopierFixture, path: str, state: str
 ) -> None:
-    """A missing path with normal install state fails the smoke test."""
+    """Fail on missing payloads and on packages with no checkable files."""
     project = render(tmp_path, copier)
     result = _run_smoke_test(
-        project.path,
-        tmp_path,
-        (("usr/bin/widget-tools", "normal", ""),),
-        (),
+        project.path, tmp_path, ((path, state, ""),), InstalledPackage(files=())
     )
-    assert result.returncode != 0, result.stdout + result.stderr
-    assert f"MISSING: {tmp_path}/installed/usr/bin/widget-tools" in result.stderr
+    diagnostics = result.stdout + result.stderr
+    assert result.returncode != 0, diagnostics
+    assert "SMOKE OK" not in result.stdout, diagnostics
+    missing = f"MISSING: {tmp_path}/installed/{path}"
+    assert (missing in result.stderr) == (state == "normal"), diagnostics
 
 
 def test_smoke_ignores_absent_non_normal_files(
@@ -190,25 +232,10 @@ def test_smoke_ignores_absent_non_normal_files(
             ("usr/bin/widget-tools", "normal", ""),
             ("usr/share/man/widget.1", "not installed", ""),
         ),
-        ("usr/bin/widget-tools",),
+        InstalledPackage(files=("usr/bin/widget-tools",)),
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "SMOKE OK (1 installed files checked of 2 owned)" in result.stdout
-
-
-def test_smoke_fails_when_no_normal_file_is_checked(
-    tmp_path: Path, copier: CopierFixture
-) -> None:
-    """A package with no installed normal files fails instead of passing empty."""
-    project = render(tmp_path, copier)
-    result = _run_smoke_test(
-        project.path,
-        tmp_path,
-        (("usr/share/man/widget.1", "not installed", ""),),
-        (),
-    )
-    assert result.returncode != 0, result.stdout + result.stderr
-    assert "SMOKE OK" not in result.stdout
 
 
 def test_binary_copy_failure_reaches_the_container(
@@ -216,7 +243,7 @@ def test_binary_copy_failure_reaches_the_container(
 ) -> None:
     """One failed copy must fail staging even if another RPM was copied."""
     project = render(tmp_path, copier)
-    script = read(project, "scripts/build-rpm.sh")
+    script = read(project, "scripts/lib/container.bash")
     copy = next(line for line in script.splitlines() if 'find "${topdir}/RPMS"' in line)
     rpms = tmp_path / "RPMS"
     rpms.mkdir()
@@ -247,8 +274,17 @@ def test_source_name_matches_cache_for_tag_archive(
         line.split()[1] for line in spec.splitlines() if line.startswith("Source0:")
     )
     local = source.replace("%{name}", "widget-tools").replace("%{version}", "3.2.1")
-    assert f"UPSTREAM_TARBALL := {local}" in read(project, "Makefile")
-    assert local in read(project, "scripts/tests/test-build-rpm.sh")
+    _check_download(
+        Path(project.path), "3.2.1", local, "https://example.org/archive/v3.2.1.tar.gz"
+    )
+    command = subprocess.run(
+        ["make", "-n", "checksum"],
+        cwd=project.path,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert f"TARBALL_SHA256 for {local}:" in command.stdout, command.stdout
 
 
 def test_smoke_accepts_a_dangling_symlink(
@@ -260,7 +296,10 @@ def test_smoke_accepts_a_dangling_symlink(
     link.parent.mkdir()
     link.symlink_to("missing-target")
     result = _run_smoke_test(
-        project.path, tmp_path, (("widget-link", "normal", ""),), ()
+        project.path,
+        tmp_path,
+        (("widget-link", "normal", ""),),
+        InstalledPackage(files=()),
     )
     assert result.returncode == 0, result.stdout + result.stderr
 
@@ -274,7 +313,7 @@ def test_smoke_excludes_normal_ghost_files(
         project.path,
         tmp_path,
         (("payload", "normal", ""), ("ghost-file", "normal", "g")),
-        ("payload",),
+        InstalledPackage(),
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "SMOKE OK (1 installed files checked of 2 owned)" in result.stdout
@@ -298,14 +337,17 @@ if sys.argv[1] == "--eval":
 elif sys.argv[3] == "%{ARCH}":
     print(os.environ["INSTALLED_ARCH"])
 else:
-    print("3.2.1-1")
+    phase = "AFTER" if os.path.exists(os.environ["UPGRADED"]) else "BEFORE"
+    print(os.environ.get(phase, "3.2.1-1"))
 """
     )
     dnf = bin_dir / "dnf"
     dnf.write_text(
         """#!/bin/bash
 set -eu
-if [[ $* == *repoquery* ]]; then
+if [[ $* == *upgrade* ]]; then
+    touch "$UPGRADED"
+elif [[ $* == *repoquery* ]]; then
     if [[ $INSTALLED_ARCH == noarch ]]; then
         # The repository supplies x86_64 candidates even for noarch installs.
         [[ $* != *--archlist=* ]]
@@ -337,6 +379,7 @@ def test_upgrade_compares_each_repository_evr(
     env = os.environ | {
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "INSTALLED_ARCH": installed_arch,
+        "UPGRADED": str(tmp_path / "upgraded"),
         "CANDIDATES": str(candidates),
         "COMPARISONS": str(comparisons),
     }
@@ -367,3 +410,63 @@ def test_upgrade_compares_each_repository_evr(
         assert len(comparisons.read_text().splitlines()) == count, (
             f"Wrong comparison count for candidate output {output!r}"
         )
+
+
+@pytest.mark.parametrize(
+    ("package", "message"),
+    [
+        (InstalledPackage(evr="2.0-1"), "installed EVR: 2.0-1"),
+        (InstalledPackage(evr="1:3.2.1-1"), "installed EVR: 1:3.2.1-1"),
+        (
+            InstalledPackage(verify_status=1, verify_output="S.5....T. /payload"),
+            "rpm -V reported drift",
+        ),
+        (InstalledPackage(verify_status=2), "rpm -V exited with status 2"),
+    ],
+)
+def test_smoke_rejects_bad_install(
+    tmp_path: Path, copier: CopierFixture, package: InstalledPackage, message: str
+) -> None:
+    """Version mismatches, payload drift and verifier errors must fail."""
+    project = render(tmp_path, copier)
+    result = _run_smoke_test(
+        project.path,
+        tmp_path,
+        (("payload", "normal", ""),),
+        package,
+    )
+    diagnostics = result.stdout + result.stderr
+    assert result.returncode == 1, diagnostics
+    assert message in diagnostics, diagnostics
+
+
+@pytest.mark.parametrize("phase", ["BEFORE", "AFTER"])
+def test_upgrade_rejects_wrong_evr(
+    tmp_path: Path, copier: CopierFixture, phase: str
+) -> None:
+    """Reject the wrong initial version and a replacement during upgrade."""
+    project = render(tmp_path, copier)
+    bin_dir = tmp_path / "bin"
+    _install_upgrade_stubs(bin_dir)
+    marker = tmp_path / "upgraded"
+    candidates = tmp_path / "candidates"
+    candidates.touch()
+    result = subprocess.run(
+        ["bash", "tests/upgrade/test.sh"],
+        cwd=project.path,
+        env=os.environ
+        | {
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "UPGRADED": str(marker),
+            "CANDIDATES": str(candidates),
+            "INSTALLED_ARCH": "noarch",
+            phase: "4.0-1",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    diagnostics = result.stdout + result.stderr
+    assert result.returncode == 1, diagnostics
+    assert marker.exists() == (phase == "AFTER"), diagnostics
+    assert "4.0-1" in diagnostics, diagnostics

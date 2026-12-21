@@ -1,4 +1,9 @@
-"""Reject unusable answers and propagate failures in generated commands."""
+"""Reject unusable answers and propagate failures in generated commands.
+
+Fixtures exercise epoch and target selection validators in copier.yaml.
+Command stubs check make checksum cleanup and the generated release
+workflow’s handling of errors when copying RPMs.
+"""
 
 from __future__ import annotations
 
