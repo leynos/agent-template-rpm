@@ -22,6 +22,7 @@ import pytest
 
 from scripts import generate_typos_config as generator
 from scripts import typos_rollout as rollout
+from scripts.typos_store import read_metadata
 
 PAYLOAD = b'schema = 1\n[words]\naccepted = ["rpmbuild"]\n'
 URL = "https://example.org/dictionary.toml"
@@ -368,4 +369,22 @@ def test_typed_cache_states(tmp_path: Path) -> None:
     assert state.dictionary is not None, "valid cache lacks a dictionary"
     assert state.dictionary.accepted == ("rpmbuild",), (
         "cache state has wrong dictionary"
+    )
+
+
+def test_metadata_rejects_malformed_validators(tmp_path: Path) -> None:
+    """Keep valid validators without trusting unrelated JSON values."""
+    path = tmp_path / "metadata"
+    path.write_text(
+        json.dumps(
+            {
+                "source": URL,
+                "etag": "revision-1",
+                "last_modified": [],
+                "mtime_ns": True,
+            }
+        )
+    )
+    assert read_metadata(path) == {"source": URL, "etag": "revision-1"}, (
+        "Only typed freshness validators should cross the storage boundary"
     )

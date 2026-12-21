@@ -10,31 +10,35 @@ from __future__ import annotations
 import collections.abc as cabc
 import dataclasses
 import pathlib
-import urllib.error
+import typing as typ
 
 from .typos_codec import dictionary_from_text
 from .typos_dictionary import Dictionary
 from .typos_http import (
     Fetch,
     HttpSource,
+    TransportFailure,
     fetch_dictionary,
-    is_not_modified,
+    missing_content_error,
 )
 from .typos_store import (
+    CacheMetadata,
     CacheStatus,
-    _atomic_write,
-    _read_metadata,
-    _write_metadata,
+    atomic_write,
     load_cache,
     load_dictionary,
+    read_metadata,
+    write_metadata,
 )
+
+RefreshStatus = typ.Literal["current", "refreshed", "offline-cache", "stale-cache"]
 
 
 @dataclasses.dataclass(frozen=True)
 class _RefreshStatus:
     """Describe whether the untracked shared dictionary cache changed."""
 
-    status: str
+    status: RefreshStatus
     cache: pathlib.Path
 
 
@@ -48,7 +52,7 @@ class _CacheTargets:
 
 def _local_cache_is_current(
     cache: pathlib.Path,
-    saved: cabc.Mapping[str, object],
+    saved: CacheMetadata,
     source_name: str,
     source_mtime_ns: int,
 ) -> bool:
@@ -73,7 +77,7 @@ def _refresh_local(
     """Refresh from a local authoritative copy when it is newer."""
     source_stat = source.stat()
     source_name = str(source.resolve())
-    saved = _read_metadata(metadata)
+    saved = read_metadata(metadata)
     if _local_cache_is_current(
         cache,
         saved,
@@ -83,8 +87,8 @@ def _refresh_local(
         return _RefreshStatus("current", cache)
     content = source.read_bytes()
     dictionary_from_text(content.decode())
-    _atomic_write(cache, content)
-    _write_metadata(
+    atomic_write(cache, content)
+    write_metadata(
         metadata,
         {"source": source_name, "mtime_ns": source_stat.st_mtime_ns},
     )
@@ -99,8 +103,8 @@ def _write_remote_cache(
 ) -> _RefreshStatus:
     """Validate and atomically persist an HTTP dictionary response."""
     dictionary_from_text(content.decode())
-    _atomic_write(targets.cache, content)
-    _write_metadata(
+    atomic_write(targets.cache, content)
+    write_metadata(
         targets.metadata,
         {
             "source": source,
@@ -111,9 +115,9 @@ def _write_remote_cache(
     return _RefreshStatus("refreshed", targets.cache)
 
 
-def _http_metadata(source: str, targets: _CacheTargets) -> dict[str, object]:
+def _http_metadata(source: str, targets: _CacheTargets) -> CacheMetadata:
     """Use validators only for the current source and a usable cache."""
-    saved = _read_metadata(targets.metadata)
+    saved = read_metadata(targets.metadata)
     if saved.get("source") != source:
         return {}
     if load_cache(targets.cache).status is not CacheStatus.VALID:
@@ -121,33 +125,25 @@ def _http_metadata(source: str, targets: _CacheTargets) -> dict[str, object]:
     return saved
 
 
-def _fetch_dictionary(
-    source: str, targets: _CacheTargets, fetch: Fetch
+def _reuse_cache(
+    cache: pathlib.Path, status: RefreshStatus, error: OSError
 ) -> _RefreshStatus:
+    """Only reuse validated bytes when the transport supplied no dictionary."""
+    if load_cache(cache).status is not CacheStatus.VALID:
+        raise error
+    return _RefreshStatus(status, cache)
+
+
+def _refresh_http(source: str, targets: _CacheTargets, fetch: Fetch) -> _RefreshStatus:
     """Reuse a current dictionary or persist the new HTTPS response."""
     saved = _http_metadata(source, targets)
     response = fetch_dictionary(source, saved, fetch)
+    if isinstance(response, TransportFailure):
+        status: RefreshStatus = "current" if response.unchanged else "stale-cache"
+        return _reuse_cache(targets.cache, status, response.error)
     if response.content is None:
-        if load_cache(targets.cache).status is not CacheStatus.VALID:
-            raise urllib.error.URLError("unchanged response without a usable cache")
-        return _RefreshStatus("current", targets.cache)
+        return _reuse_cache(targets.cache, "current", missing_content_error())
     return _write_remote_cache(source, targets, response.content, response.headers)
-
-
-def _refresh_http(
-    source: str,
-    targets: _CacheTargets,
-    fetch: Fetch,
-) -> _RefreshStatus:
-    """Refresh a cache from a validated HTTPS source with stale fallback."""
-    try:
-        return _fetch_dictionary(source, targets, fetch)
-    except urllib.error.URLError as error:
-        if load_cache(targets.cache).status is not CacheStatus.VALID:
-            raise
-        if is_not_modified(error):
-            return _RefreshStatus("current", targets.cache)
-        return _RefreshStatus("stale-cache", targets.cache)
 
 
 def _refresh_source(
@@ -202,7 +198,7 @@ def _refresh_source(
 class RefreshResult:
     """A completed refresh with validated dictionary contents."""
 
-    status: str
+    status: RefreshStatus
     cache: pathlib.Path
     dictionary: Dictionary
 

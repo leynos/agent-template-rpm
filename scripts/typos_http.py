@@ -60,7 +60,7 @@ def _https_request(
     if urllib.parse.urlsplit(source).scheme != "https":
         message = f"shared dictionary URL must use HTTPS: {source}"
         raise ValueError(message)
-    return urllib.request.Request(source, headers=dict(headers))  # noqa: S310 - HTTPS is required above.
+    return urllib.request.Request(source, headers=dict(headers))
 
 
 class DictionaryResponse(typ.Protocol):
@@ -136,7 +136,7 @@ class RemoteContent:
     headers: cabc.Mapping[str, str]
 
 
-def fetch_dictionary(
+def _fetch_dictionary(
     source: str, saved: cabc.Mapping[str, object], fetch: Fetch
 ) -> RemoteContent:
     """Return remote bytes or an unchanged outcome without touching storage.
@@ -175,6 +175,33 @@ def fetch_dictionary(
         return RemoteContent(content, response.headers)
 
 
-def is_not_modified(error: urllib.error.URLError) -> bool:
-    """Translate the HTTP 304 exception into an unchanged outcome."""
-    return isinstance(error, urllib.error.HTTPError) and error.code == HTTP_NOT_MODIFIED
+@dataclasses.dataclass(frozen=True)
+class TransportFailure:
+    """Preserve the original exception when a cache cannot cover the failure."""
+
+    error: OSError
+    unchanged: bool
+
+
+def fetch_dictionary(
+    source: str, saved: cabc.Mapping[str, object], fetch: Fetch
+) -> RemoteContent | TransportFailure:
+    """Translate transport failures into outcomes for the cache policy.
+
+    A 304 exception means the saved content is current. Without usable
+    content the caller must propagate the original error in either case.
+    Invalid source schemes continue to raise ValueError.
+    """
+    try:
+        return _fetch_dictionary(source, saved, fetch)
+    except urllib.error.URLError as error:
+        unchanged = (
+            isinstance(error, urllib.error.HTTPError)
+            and error.code == HTTP_NOT_MODIFIED
+        )
+        return TransportFailure(error, unchanged)
+
+
+def missing_content_error() -> OSError:
+    """Return the transport error for an unchanged response without cached data."""
+    return urllib.error.URLError("unchanged response without a usable cache")

@@ -15,15 +15,15 @@ test: ## Run template tests
 
 check-fmt: ## Verify parent Python formatting
 	$(REQUIRE_UVX)
-	$(UV) --with ruff ruff format --check tests/
+	$(UV) --with ruff ruff format --check tests/ scripts/
 
-fmt: ## Format parent Python tests
+fmt: ## Format parent tests and scripts
 	$(REQUIRE_UVX)
-	$(UV) --with ruff ruff format tests/
+	$(UV) --with ruff ruff format tests/ scripts/
 
-lint: ## Lint parent Python tests
+lint: ## Lint parent tests and scripts
 	$(REQUIRE_UVX)
-	$(UV) --with ruff ruff check tests/
+	$(UV) --with ruff ruff check tests/ scripts/
 
 typecheck: ## Type-check parent Python tests
 	$(REQUIRE_UVX)

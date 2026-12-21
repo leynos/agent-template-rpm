@@ -7,12 +7,12 @@ typos.toml through this same atomic storage boundary.
 
 from __future__ import annotations
 
-import collections.abc as cabc
 import dataclasses
 import enum
 import json
 import pathlib
 import tempfile
+import typing as typ
 
 from .typos_codec import dictionary_from_text, render_typos_config
 from .typos_dictionary import Dictionary
@@ -41,7 +41,7 @@ def load_dictionary(path: pathlib.Path) -> Dictionary:
     return dictionary_from_text(path.read_text(encoding="utf-8"))
 
 
-def _atomic_write(path: pathlib.Path, content: bytes) -> None:
+def atomic_write(path: pathlib.Path, content: bytes) -> None:
     """Write *content* beside *path* and atomically replace the destination."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(
@@ -77,24 +77,42 @@ def write_config(path: pathlib.Path, dictionary: Dictionary) -> None:
     ValueError
         Generated corrections conflict.
     """
-    _atomic_write(path, render_typos_config(dictionary).encode())
+    atomic_write(path, render_typos_config(dictionary).encode())
 
 
-def _read_metadata(path: pathlib.Path) -> dict[str, object]:
-    """Read best-effort HTTP freshness metadata."""
+class CacheMetadata(typ.TypedDict, total=False):
+    """Source identity and optional local or HTTP freshness validators."""
+
+    source: str
+    mtime_ns: int
+    etag: str | None
+    last_modified: str | None
+
+
+def read_metadata(path: pathlib.Path) -> CacheMetadata:
+    """Read local or remote validators, ignoring malformed fields."""
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
     except (FileNotFoundError, ValueError):
         return {}
-    return value if isinstance(value, dict) else {}
+    if not isinstance(value, dict) or not isinstance(value.get("source"), str):
+        return {}
+    saved: CacheMetadata = {"source": value["source"]}
+    if type(value.get("mtime_ns")) is int:
+        saved["mtime_ns"] = value["mtime_ns"]
+    if isinstance(value.get("etag"), str):
+        saved["etag"] = value["etag"]
+    if isinstance(value.get("last_modified"), str):
+        saved["last_modified"] = value["last_modified"]
+    return saved
 
 
-def _write_metadata(
+def write_metadata(
     path: pathlib.Path,
-    metadata: cabc.Mapping[str, object],
+    metadata: CacheMetadata,
 ) -> None:
-    """Atomically write HTTP freshness metadata."""
-    _atomic_write(path, (json.dumps(metadata, sort_keys=True) + "\n").encode())
+    """Atomically write local or remote freshness metadata."""
+    atomic_write(path, (json.dumps(metadata, sort_keys=True) + "\n").encode())
 
 
 class CacheStatus(enum.Enum):

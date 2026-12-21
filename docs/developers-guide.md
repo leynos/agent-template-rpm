@@ -35,8 +35,12 @@ the generator and tests.
 - `typos_codec.py` validates dictionary TOML with `dictionary_from_text` and
   produces the tool configuration with `render_typos_config`.
 - `typos_store.py` owns `load_cache`, `load_dictionary` and `write_config`,
-  including atomic dictionary and metadata persistence.
-- `typos_http.py` handles HTTPS requests and response validators.
+  including atomic dictionary and metadata persistence. The refresh policy
+  uses `atomic_write`, `read_metadata` and `write_metadata` for storage.
+  `CacheMetadata` describes the source and validated freshness fields.
+- `typos_http.py` handles HTTPS requests and response validators. It returns
+  a `TransportFailure` when the cache policy must decide whether to reuse
+  saved data or raise the original error.
 - `typos_refresh.py` owns `refresh_base`, local and remote freshness checks
   and offline fallback.
 
