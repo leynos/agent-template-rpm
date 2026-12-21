@@ -11,10 +11,38 @@ ______________________________________________________________________
 - `uv` (the parent gates run through `uvx`; no managed virtual environment)
 - `copier` >= 9 (pulled in by `uvx` for the tests)
 - `python3`
+- Python 3.13 or later for `scripts/generate_typos_config.py`, which runs
+  through `uv run`.
 
 The parent tests skip, rather than fail, when an optional gate tool is
 missing: `shellcheck`, `tmt` and `actionlint` each guard their own test.
-Install all three to exercise the full suite locally; CI has them.
+Install all three to exercise the full suite locally.
+
+______________________________________________________________________
+
+## Spelling configuration
+
+`make spelling` uses the typos version pinned by `TYPOS_VERSION` in the
+Makefile (currently 1.48.0). Refreshing the shared en-GB-oxendict dictionary
+needs network access. A valid cached copy permits the check to run offline.
+
+`scripts/typos_rollout.py` loads and merges dictionaries, refreshes the shared
+base, renders typos configuration and writes configuration files. Its
+untracked `.typos-oxendict-base.toml` file stores the shared dictionary, and
+`.typos-oxendict-base.json` stores its source and HTTP freshness metadata. A
+matching local source or matching HTTP validators avoid replacing the cache.
+`refresh_base` accepts a local `Path` or an HTTPS source. A valid cached base
+remains available on transport failure. Filesystem errors propagate to the
+caller. `load_dictionary` and `merge_dictionaries` prepare the input for
+`generate_word_mappings` and `render_typos_config`. Only `write_config`
+publishes the resulting configuration.
+
+The Makefile targets are `test` (parent pytest suite), `lint` (Ruff),
+`check-fmt` (Ruff format check), `fmt` (Ruff formatting), `typecheck` (mypy),
+`spelling` (dictionary refresh and Markdown check) and `help` (target list).
+`requirements.txt` records the parent pytest, pytest-copier and Syrupy
+dependencies for local development. The Makefile declares test dependencies
+through `uvx` directly and does not install from this file.
 
 ______________________________________________________________________
 
@@ -118,3 +146,17 @@ RPM rather than that project's specific subpackages, and the container build
 resolves `BuildRequires:` with `dnf builddep` instead of a hard-coded list.
 When a fix lands there, port it here and add the parent test that proves it
 in the rendered output.
+
+## Reviewing generated output
+
+The generated build stages RPMs before publishing them under a target lock.
+It uses `RENAME_EXCHANGE` where available. The fallback moves the old output
+aside and restores it if promotion fails. FIFO handshakes in the shell suite
+control races with other builds and cleanup. The bounded state-space check
+exercises further schedules with a reproducible seed.
+
+Review the focused fixtures in `tests/snapshots/` when changing the generated
+spec or diagnostics. They cover build system, architecture and epoch variants
+and the order and keys of build events. Keep variable identifiers, timings
+and download credentials out of the fixtures. Check the semantic assertions
+alongside any intentional snapshot changes.

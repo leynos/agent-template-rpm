@@ -129,6 +129,12 @@ checksum failure, cache publication, staging creation, container start and
 failure, validation with package counts, publication mode and fallback
 reason, the rollback sequence, completion, and cleanup.
 
+Set `BUILD_ID` to a non-secret identifier containing only ASCII letters,
+digits, dots, underscores or hyphens. An empty, missing or invalid value
+defaults to the shell process ID followed by a hyphen and Bash's `RANDOM`
+value. Bash's `SECONDS` supplies `elapsed_seconds` for diagnostics only.
+Neither field controls locking, caching or publication.
+
 Secrets never reach the log. `TARBALL_URL` is overridable and may carry
 userinfo or a query token, so it is never logged, whole or in part;
 downloads are identified by tarball filename only, and any diagnostic
@@ -139,7 +145,7 @@ makes the CI log safe to upload as an artefact.
 
 Every external command and pinned input can be overridden from the
 environment: `CURL`, `SHA256SUM`, `PODMAN`, `FLOCK`, `PUBLISH_MV`,
-`VERSION`, `TARBALL_URL`, `TARBALL_SHA256`, `CACHE_DIR`, `LOCK_DIR`,
+`BUILD_ID`, `VERSION`, `TARBALL_URL`, `TARBALL_SHA256`, `CACHE_DIR`, `LOCK_DIR`,
 `STAGING_ROOT` and `PUBLISH_EXCHANGE`. Real builds override none of them;
 the seams exist so the host-side tests can drive the script with stubs and a
 local fixture, with no network and no container runtime. `scripts/clean.sh`

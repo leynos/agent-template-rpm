@@ -16,31 +16,23 @@ copier copy gh:leynos/agent-template-rpm my-package-rpm
 cd my-package-rpm
 make unit     # host-side checks: no network, no container runtime
 make checksum # fetch the tarball and print its sha256
+# Set TARBALL_SHA256 in scripts/build-rpm.sh and finish the package spec.
 make test     # build the RPMs and run the tmt plans
 ```
 
+See the [user's guide](docs/users-guide.md) for what the questionnaire
+controls, how to set the required checksum, and how to use the generated
+repository.
+
 ______________________________________________________________________
 
-## What the generated repository gets
+## Generated repository
 
-- **A spec** with `%build`/`%install` boilerplate for autotools, CMake or
-  meson, optional `Epoch:` and `BuildArch: noarch`, and a starting
-  changelog entry.
-- **A build script** that pins the tarball by sha256, caches it under a
-  checksum gate, resolves `BuildRequires:` with `dnf builddep`, and stages
-  every build in a private directory.
-- **Atomic publication.** Output is validated for completeness and then
-  swapped into `dist/<target>/` in one step under a per-target lock, with a
-  documented, recoverable fallback for hosts without `RENAME_EXCHANGE`.
-- **Structured diagnostics.** Single-line `build_event key=value` records
-  across the lifecycle, with the tarball URL — which may carry a token —
-  never logged.
-- **Host-side tests.** A fixed suite driven by FIFO handshakes rather than
-  sleeps, plus a bounded state-space check of the build and cleanup machine.
-  Neither needs a network or a container runtime.
-- **`tmt` plans and tests** per target: smoke, upgrade-path and rpmlint.
-- **CI and release workflows** with SHA-pinned actions, build diagnostics
-  uploaded on failure, and a checksum manifest published with each release.
+The generated project includes an RPM spec, checksum-gated build commands,
+host-side checks, per-target `tmt` tests, and CI and release workflows. See the
+[user's guide](docs/users-guide.md) for configuration and use, and the
+[developer's guide](docs/developers-guide.md) for build, test and maintenance
+details.
 
 ______________________________________________________________________
 

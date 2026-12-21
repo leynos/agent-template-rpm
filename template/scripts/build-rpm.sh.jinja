@@ -101,10 +101,11 @@ cache_dir=${CACHE_DIR}
 download_tmp=
 staging_dir=
 
-# Identifies this invocation in the log. Derived from the pid and bash's
-# seeded RANDOM; carries no information about the inputs, so it is safe to
-# publish in CI artefacts.
-build_id="$$-${RANDOM}"
+# Only accept a single log-safe field from the caller.
+build_id=${BUILD_ID:-}
+if [[ ! ${build_id} =~ ^[a-zA-Z0-9._-]+$ ]]; then
+    build_id="$$-${RANDOM}"
+fi
 
 # One structured diagnostic record. Extra arguments are appended verbatim and
 # are expected to be key=value.

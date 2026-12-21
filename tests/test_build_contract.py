@@ -8,38 +8,13 @@ it.
 
 from __future__ import annotations
 
-import re
+import os
 import subprocess
 from pathlib import Path
 
 from pytest_copier.plugin import CopierFixture
 
 from tests.helpers import read, render
-
-
-def test_the_tarball_url_is_never_logged(tmp_path: Path, copier: CopierFixture) -> None:
-    """No diagnostic interpolates the URL, which may carry userinfo or a token."""
-    project = render(tmp_path, copier)
-    script = read(project, "scripts/build-rpm.sh")
-    for line in script.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("#"):
-            continue
-        if "tarball_url" not in stripped:
-            continue
-        # The only permitted uses are the assignment itself and passing it to
-        # curl; neither is a log statement.
-        assert not stripped.startswith("log_event"), line
-        assert not stripped.startswith("echo"), line
-
-
-def test_the_build_refuses_to_run_without_a_checksum(
-    tmp_path: Path, copier: CopierFixture
-) -> None:
-    """An unset checksum stops the build rather than fetching unverified bytes."""
-    project = render(tmp_path, copier)
-    script = read(project, "scripts/build-rpm.sh")
-    assert "no upstream checksum is set" in script
 
 
 def test_no_command_failure_is_masked(tmp_path: Path, copier: CopierFixture) -> None:
@@ -86,14 +61,12 @@ def test_the_archive_extension_is_threaded_through(
             "3.2.1/widget-tools-3.2.1.tar.gz"
         ),
     )
-    for relative_path in (
-        "scripts/build-rpm.sh",
-        "scripts/tests/test-build-rpm.sh",
-        "scripts/tests/model_check.py",
-    ):
-        assert "widget-tools-3.2.1.tar.gz" in read(project, relative_path) or (
-            "tar.gz" in read(project, relative_path)
-        ), relative_path
+    script = read(project, "scripts/build-rpm.sh")
+    assert 'tarball="widget-tools-${version}.tar.gz"' in script
+    shell_suite = read(project, "scripts/tests/test-build-rpm.sh")
+    assert "export TARBALL='widget-tools-3.2.1.tar.gz'" in shell_suite
+    model_check = read(project, "scripts/tests/model_check.py")
+    assert 'TARBALL = f"widget-tools-{VERSION}.tar.gz"' in model_check
 
 
 def test_the_build_script_substitutes_its_own_version_into_the_url(
@@ -109,38 +82,126 @@ def test_the_build_script_substitutes_its_own_version_into_the_url(
     assert "3.2.1" not in url_line
 
 
-def test_publication_uses_a_scoped_move_seam(
+def test_generated_suite_checks_runtime_build_failures(
     tmp_path: Path, copier: CopierFixture
 ) -> None:
-    """PUBLISH_MV covers the two publication moves and nothing else."""
+    """The generated build cases exercise checksum, publication and redaction."""
     project = render(tmp_path, copier)
-    script = read(project, "scripts/build-rpm.sh")
-    uses = re.findall(r'"\$\{PUBLISH_MV\}"', script)
-    assert len(uses) == 2, f"expected two publication moves, found {len(uses)}"
+    result = subprocess.run(
+        ["bash", "scripts/tests/test-build-rpm.sh"],
+        cwd=project.path,
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    for case in (
+        "refuses to build without an upstream checksum",
+        "keeps a secret-bearing tarball URL out of the build log",
+        "rolls back the previous output when fallback promotion fails",
+        "preserves the previous output when rollback itself fails",
+    ):
+        assert f"- {case}\n" in result.stdout
+    assert "BUILD-RPM UNIT TESTS OK (" in result.stdout
 
 
-def test_the_secret_redaction_case_is_generated(
+def _run_smoke_test(
+    project_path: Path,
+    tmp_path: Path,
+    states: tuple[tuple[str, str], ...],
+    existing_files: tuple[str, ...],
+) -> subprocess.CompletedProcess[str]:
+    """Run the rendered smoke script against a small rpm-query fixture."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    states_file = tmp_path / "rpm-states"
+    installed_root = tmp_path / "installed"
+    states_file.write_text(
+        "".join(f"{installed_root / relative}|{state}\n" for relative, state in states),
+        encoding="utf-8",
+    )
+    for relative in existing_files:
+        file_path = installed_root / relative
+        file_path.parent.mkdir(parents=True, exist_ok=True)
+        file_path.touch()
+    rpm = bin_dir / "rpm"
+    rpm.write_text(
+        """#!/usr/bin/env bash
+set -euo pipefail
+case ${1:-} in
+    -q)
+        if [[ ${2:-} == --qf && ${3:-} == '%{EVR}' ]]; then
+            printf '3.2.1-1\\n'
+        else
+            cat "${RPM_TEST_STATES}"
+        fi
+        ;;
+    -V) exit 0 ;;
+    -ql) cut -d'|' -f1 "${RPM_TEST_STATES}" ;;
+    *) exit 2 ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    rpm.chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "RPM_TEST_STATES": str(states_file),
+    }
+    return subprocess.run(
+        ["bash", "tests/smoke/test.sh"],
+        cwd=project_path,
+        env=env,
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+
+
+def test_smoke_fails_when_a_normal_file_is_missing(
     tmp_path: Path, copier: CopierFixture
 ) -> None:
-    """The generated suite keeps a case proving the URL stays out of the log."""
+    """A missing path with normal install state fails the smoke test."""
     project = render(tmp_path, copier)
-    suite = read(project, "scripts/tests/test-build-rpm.sh")
-    assert "s3cr3tpassw0rd" in suite
-    assert "hunter2token" in suite
+    result = _run_smoke_test(
+        project.path,
+        tmp_path,
+        (("usr/bin/widget-tools", "normal"),),
+        (),
+    )
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert f"MISSING: {tmp_path}/installed/usr/bin/widget-tools" in result.stderr
 
 
-def test_smoke_uses_rpm_file_states(tmp_path: Path, copier: CopierFixture) -> None:
-    """Only files rpm actually installed are required to exist.
-
-    The container images set ``tsflags=nodocs`` and honour ``install_langs``,
-    so a smoke test requiring every path in ``rpm -ql`` to exist would fail
-    on any package shipping a man page. rpm records a per-file state at
-    install time; that is the oracle, not a guess at the image's policy.
-    """
+def test_smoke_ignores_absent_non_normal_files(
+    tmp_path: Path, copier: CopierFixture
+) -> None:
+    """Files excluded by rpm policy do not fail the smoke test."""
     project = render(tmp_path, copier)
-    smoke = read(project, "tests/smoke/test.sh")
-    assert "FILESTATES" in smoke
-    assert '[ "$state" = normal ] || continue' in smoke
+    result = _run_smoke_test(
+        project.path,
+        tmp_path,
+        (("usr/bin/widget-tools", "normal"), ("usr/share/man/widget.1", "ghost")),
+        ("usr/bin/widget-tools",),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "SMOKE OK (1 installed files checked of 2 owned)" in result.stdout
+
+
+def test_smoke_fails_when_no_normal_file_is_checked(
+    tmp_path: Path, copier: CopierFixture
+) -> None:
+    """A package with no installed normal files fails instead of passing empty."""
+    project = render(tmp_path, copier)
+    result = _run_smoke_test(
+        project.path,
+        tmp_path,
+        (("usr/share/man/widget.1", "ghost"),),
+        (),
+    )
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "SMOKE OK" not in result.stdout
 
 
 def test_binary_copy_failure_reaches_the_container(

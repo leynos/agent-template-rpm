@@ -12,8 +12,12 @@ repository-specific policy that must not weaken the estate-wide base.
 """
 
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-import typos_rollout as rollout
+if TYPE_CHECKING or __package__:
+    from . import typos_rollout as rollout
+else:
+    import typos_rollout as rollout
 
 DEFAULT_BASE_URL = (
     "https://raw.githubusercontent.com/leynos/agent-helper-scripts/"
@@ -43,7 +47,7 @@ def main(
     output: Path | None = None,
     *,
     repository: Path = REPOSITORY_ROOT,
-    source: str | Path = DEFAULT_BASE_URL,
+    source: str | Path | rollout.HttpSource = DEFAULT_BASE_URL,
     offline: bool = False,
 ) -> rollout.RefreshResult:
     """Refresh the shared base cache and write the merged configuration."""

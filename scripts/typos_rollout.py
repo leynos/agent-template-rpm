@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import email.utils
 import json
@@ -87,17 +88,16 @@ def _dictionary_from_text(text: str) -> Dictionary:
     words = _table(document, "words")
     patterns = _table(document, "patterns")
     files = _table(document, "files")
-    corrections_table = _table(words, "corrections")
-    if not all(
-        isinstance(key, str) and isinstance(value, str)
-        for key, value in corrections_table.items()
-    ):
-        message = "word corrections must map strings to strings"
-        raise TypeError(message)
+    corrections: list[tuple[str, str]] = []
+    for key, value in _table(words, "corrections").items():
+        if not isinstance(key, str) or not isinstance(value, str):
+            message = "word corrections must map strings to strings"
+            raise TypeError(message)
+        corrections.append((key, value))
     return Dictionary(
         stems=_string_list(oxford, "stems"),
         accepted=_string_list(words, "accepted"),
-        corrections=tuple(sorted(corrections_table.items())),
+        corrections=tuple(sorted(corrections)),
         ignore_patterns=_string_list(patterns, "ignore"),
         excluded_files=_string_list(files, "exclude"),
     )
@@ -229,12 +229,11 @@ def _write_metadata(
 
 
 def _valid_cache(cache: pathlib.Path) -> bool:
-    """Return whether *cache* contains a valid shared dictionary."""
+    """Return cache validity, propagating environmental read failures."""
     try:
         load_dictionary(cache)
     except (
         FileNotFoundError,
-        OSError,
         TypeError,
         ValueError,
         tomllib.TOMLDecodeError,
@@ -307,10 +306,12 @@ def _refresh_local(
 def _conditional_headers(saved: cabc.Mapping[str, object]) -> dict[str, str]:
     """Build conditional HTTP headers from persisted validators."""
     headers = {}
-    if isinstance(saved.get("etag"), str):
-        headers["If-None-Match"] = saved["etag"]
-    if isinstance(saved.get("last_modified"), str):
-        headers["If-Modified-Since"] = saved["last_modified"]
+    etag = saved.get("etag")
+    modified = saved.get("last_modified")
+    if isinstance(etag, str):
+        headers["If-None-Match"] = etag
+    if isinstance(modified, str):
+        headers["If-Modified-Since"] = modified
     return headers
 
 
@@ -345,41 +346,83 @@ def _write_remote_cache(
     return RefreshResult("refreshed", targets.cache)
 
 
-def _fetch_dictionary(source: str, targets: _CacheTargets) -> RefreshResult:
+class DictionaryResponse(typ.Protocol):
+    """HTTP response fields consumed by dictionary refresh."""
+
+    status: int
+
+    @property
+    def headers(self) -> cabc.Mapping[str, str]:
+        """HTTP freshness validators."""
+        ...
+
+    def read(self) -> bytes:
+        """Read the dictionary payload."""
+        ...
+
+
+Fetch = typ.Callable[
+    [urllib.request.Request], contextlib.AbstractContextManager[DictionaryResponse]
+]
+
+
+def fetch_https(
+    request: urllib.request.Request,
+) -> contextlib.AbstractContextManager[DictionaryResponse]:
+    """Open an HTTPS request, exposing transport failures as URLError."""
+    try:
+        return urllib.request.urlopen(request, timeout=30.0)  # noqa: S310 - request is validated by _https_request.
+    except urllib.error.URLError:
+        raise
+    except OSError as error:
+        raise urllib.error.URLError(error) from error
+
+
+@dataclasses.dataclass(frozen=True)
+class HttpSource:
+    """An explicit HTTPS source with its transport dependency."""
+
+    url: str
+    fetch: Fetch = fetch_https
+
+
+def _fetch_dictionary(
+    source: str, targets: _CacheTargets, fetch: Fetch
+) -> RefreshResult:
     """Reuse a current dictionary or persist the new HTTPS response."""
     saved = _read_metadata(targets.metadata)
     request = _https_request(source, _conditional_headers(saved))
-    with urllib.request.urlopen(  # noqa: S310 - _https_request rejects non-HTTPS URLs.
-        request,
-        timeout=30.0,
-    ) as response:
+    with fetch(request) as response:
         if _valid_cache(targets.cache):
             if response.status == HTTP_NOT_MODIFIED:
                 return RefreshResult("current", targets.cache)
             if _remote_is_not_newer(saved, response.headers):
                 return RefreshResult("current", targets.cache)
-        return _write_remote_cache(source, targets, response.read(), response.headers)
+        try:
+            content = response.read()
+        except OSError as error:
+            raise urllib.error.URLError(error) from error
+        return _write_remote_cache(source, targets, content, response.headers)
 
 
 def _refresh_http(
     source: str,
-    cache: pathlib.Path,
-    metadata: pathlib.Path,
+    targets: _CacheTargets,
+    fetch: Fetch,
 ) -> RefreshResult:
     """Refresh a cache from a validated HTTPS source with stale fallback."""
     try:
-        return _fetch_dictionary(source, _CacheTargets(cache, metadata))
-    except OSError as error:
-        # HTTPError and URLError both derive from OSError.
-        if not _valid_cache(cache):
+        return _fetch_dictionary(source, targets, fetch)
+    except urllib.error.URLError as error:
+        if not _valid_cache(targets.cache):
             raise
         if isinstance(error, urllib.error.HTTPError) and error.code == HTTP_NOT_MODIFIED:
-            return RefreshResult("current", cache)
-        return RefreshResult("stale-cache", cache)
+            return RefreshResult("current", targets.cache)
+        return RefreshResult("stale-cache", targets.cache)
 
 
 def refresh_base(
-    source: str | pathlib.Path,
+    source: str | pathlib.Path | HttpSource,
     cache: pathlib.Path,
     *,
     metadata: pathlib.Path,
@@ -391,6 +434,7 @@ def refresh_base(
             message = f"no cached shared dictionary at {cache}"
             raise FileNotFoundError(message)
         return RefreshResult("offline-cache", cache)
-    if isinstance(source, pathlib.Path) or "://" not in str(source):
-        return _refresh_local(pathlib.Path(source), cache, metadata)
-    return _refresh_http(str(source), cache, metadata)
+    if isinstance(source, pathlib.Path):
+        return _refresh_local(source, cache, metadata)
+    remote = HttpSource(source) if isinstance(source, str) else source
+    return _refresh_http(remote.url, _CacheTargets(cache, metadata), remote.fetch)

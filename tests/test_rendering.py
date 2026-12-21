@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+import yaml
 from pytest_copier.plugin import CopierFixture
 
 from tests.helpers import exists, read, render
@@ -152,3 +153,13 @@ class TestArchitecture:
         project = render(tmp_path, copier, is_noarch=True)
         suite = read(project, "scripts/tests/test-build-rpm.sh")
         assert "widget-tools-3.2.1-1.stub.noarch.rpm" in suite
+
+
+def test_packager_guide_covers_questionnaire() -> None:
+    """Each public Copier question has a named entry in the packager guide."""
+    root = Path(__file__).resolve().parents[1]
+    config = yaml.safe_load((root / "copier.yaml").read_text(encoding="utf-8"))
+    guide = (root / "docs/users-guide.md").read_text(encoding="utf-8")
+    questions = {key for key in config if not key.startswith("_")}
+    assert questions
+    assert {key for key in questions if f"`{key}`" not in guide} == set()
