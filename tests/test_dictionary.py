@@ -231,3 +231,13 @@ extend-ignore-re = [
 "teh" = "the"
 """
     assert render_typos_config(merged) == expected, "rendered overlay changed"
+
+
+def test_spelling_rules_combine_in_memory() -> None:
+    """Merge a base and local vocabulary without a serialized document."""
+    base = Dictionary(stems=("organ",), accepted=("widget",))
+    local = Dictionary(corrections=(("widgte", "widget"),))
+    words = generate_word_mappings(merge_dictionaries(base, local))
+    assert words["organise"] == "organize", "Oxford expansion was lost"
+    assert words["widget"] == "widget", "The accepted spelling was lost"
+    assert words["widgte"] == "widget", "The local correction was lost"

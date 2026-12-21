@@ -14,7 +14,8 @@ import json
 import pathlib
 import tempfile
 
-from .typos_dictionary import Dictionary, _dictionary_from_text, render_typos_config
+from .typos_codec import dictionary_from_text, render_typos_config
+from .typos_dictionary import Dictionary
 
 
 def load_dictionary(path: pathlib.Path) -> Dictionary:
@@ -37,7 +38,7 @@ def load_dictionary(path: pathlib.Path) -> Dictionary:
     ValueError, TypeError
         Encoding, TOML, schema or entry types are invalid.
     """
-    return _dictionary_from_text(path.read_text(encoding="utf-8"))
+    return dictionary_from_text(path.read_text(encoding="utf-8"))
 
 
 def _atomic_write(path: pathlib.Path, content: bytes) -> None:

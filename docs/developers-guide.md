@@ -27,10 +27,13 @@ Makefile (currently 1.48.0). Refreshing the shared en-GB-oxendict dictionary
 needs network access. A valid cached copy permits the check to run offline.
 
 `scripts/generate_typos_config.py` is the command-line entry point.
-`scripts/typos_rollout.py` re-exports the public API from four modules for the generator and tests.
+`scripts/typos_rollout.py` re-exports the public API from five modules for
+the generator and tests.
 
-- `typos_dictionary.py` parses and merges dictionaries and renders configuration
-  with `merge_dictionaries`, `generate_word_mappings` and `render_typos_config`.
+- `typos_dictionary.py` owns `Dictionary`, `merge_dictionaries` and
+  `generate_word_mappings`.
+- `typos_codec.py` validates dictionary TOML with `dictionary_from_text` and
+  produces the tool configuration with `render_typos_config`.
 - `typos_store.py` owns `load_cache`, `load_dictionary` and `write_config`,
   including atomic dictionary and metadata persistence.
 - `typos_http.py` handles HTTPS requests and response validators.
@@ -66,7 +69,8 @@ ______________________________________________________________________
 - `tests/`: `pytest-copier` tests that render projects and assert properties
   of the output.
 - `scripts/typos_rollout.py` re-exports the dictionary maintenance API.
-- `scripts/typos_dictionary.py` parses, merges and renders dictionaries.
+- `scripts/typos_dictionary.py` merges dictionaries and expands spelling rules.
+- `scripts/typos_codec.py` reads dictionary TOML and renders typos configuration.
 - `scripts/typos_store.py` reads and writes dictionaries and metadata.
 - `scripts/typos_http.py` handles HTTPS and response validators.
 - `scripts/typos_refresh.py` chooses between a refresh and cached data.

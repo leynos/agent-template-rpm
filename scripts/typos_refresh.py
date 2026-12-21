@@ -12,7 +12,8 @@ import dataclasses
 import pathlib
 import urllib.error
 
-from .typos_dictionary import Dictionary, _dictionary_from_text
+from .typos_codec import dictionary_from_text
+from .typos_dictionary import Dictionary
 from .typos_http import (
     Fetch,
     HttpSource,
@@ -81,7 +82,7 @@ def _refresh_local(
     ):
         return _RefreshStatus("current", cache)
     content = source.read_bytes()
-    _dictionary_from_text(content.decode())
+    dictionary_from_text(content.decode())
     _atomic_write(cache, content)
     _write_metadata(
         metadata,
@@ -97,7 +98,7 @@ def _write_remote_cache(
     headers: cabc.Mapping[str, str],
 ) -> _RefreshStatus:
     """Validate and atomically persist an HTTP dictionary response."""
-    _dictionary_from_text(content.decode())
+    dictionary_from_text(content.decode())
     _atomic_write(targets.cache, content)
     _write_metadata(
         targets.metadata,
