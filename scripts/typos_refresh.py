@@ -233,6 +233,8 @@ def refresh_base(
 
     Raises
     ------
+    FileNotFoundError
+        With offline=True, the cache is missing or invalid.
     OSError
         A filesystem operation fails or no valid cache covers a transport failure.
     ValueError, TypeError
