@@ -53,6 +53,41 @@ ______________________________________________________________________
 
 ______________________________________________________________________
 
+## Initial packaging checklist
+
+Before the first package build, review the generated spec against the
+upstream release. The custom-build setup comments and payload list identify
+required tailoring at project creation, not deferred work:
+
+- Declare the actual upstream build dependencies in `BuildRequires:`.
+- For a custom build, supply the upstream build and install invocations.
+- Set `%files` to the installed payload, including the correct licence and
+  documentation files. `rpmbuild` rejects missing and unpackaged files.
+- Set the upstream tarball checksum using `make checksum`.
+
+Complete these setup steps before accepting the generated packaging as ready.
+Track any deferred work in an open issue in the generated project's tracker;
+do not leave an untracked action marker in the spec.
+
+## Comments, deferred work and diagnostic exceptions
+
+Follow the shared policy in [AGENTS.md](../AGENTS.md#comments-and-deferred-work).
+For external blockers, record the upstream link, affected distributions and
+versions, and the condition for retiring the workaround in a local issue.
+An upstream change being merged, released and available within the supported
+target repositories are distinct events. Recheck eligibility when upgrading
+an upstream release, build dependency, toolchain or target image.
+
+Keep necessary diagnostic exceptions as narrow as the tool supports. Explain
+what the constraint is and why it is valid; temporary exceptions require an
+open local issue, while an enduring exception needs no action marker.
+ShellCheck directives, rpmlint exceptions and disabled target checks are
+subject to the same policy. Do not suppress a failing packaging test.
+Preserve the rationale for the ownership, lock and publication contracts,
+and enforce those contracts with the host-side checks and `tmt` plans.
+
+______________________________________________________________________
+
 ## Build flow
 
 `scripts/build-rpm.sh <image> <outdir>` builds the package for one target

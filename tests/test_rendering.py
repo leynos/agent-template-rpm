@@ -72,6 +72,51 @@ def test_scripts_are_executable(tmp_path: Path, copier: CopierFixture) -> None:
         assert path.stat().st_mode & 0o111, f"{relative_path} is not executable"
 
 
+@pytest.mark.parametrize("build_system", ("autotools", "cmake", "meson", "custom"))
+def test_comments_and_deferred_work_policy(
+    tmp_path: Path, copier: CopierFixture, build_system: str
+) -> None:
+    """Every generated variant retains the policy and has no spec action markers."""
+    project = render(tmp_path, copier, build_system=build_system)
+    agents = read(project, "AGENTS.md")
+    normalized = " ".join(agents.split())
+    required = (
+        "## Comments and deferred work",
+        "Refactor avoidable complexity rather than documenting it.",
+        "Do not narrate the implementation or rationalize remediable deficiencies.",
+        "prefer a proportionate enforcement mechanism.",
+        (
+            "Every actionable `TODO`, `FIXME`, `HACK`, `XXX`, or equivalent marker "
+            "must reference an open issue in the repository's issue tracker."
+        ),
+        "An external issue reference does not replace a local tracking issue.",
+        (
+            "Required diagnostic suppressions must carry a specific justification, "
+            "not a spurious `TODO` or `FIXME`."
+        ),
+        "Temporary suppressions must reference a local issue tracking their removal.",
+        (
+            "Remove obsolete markers and retire resolved workarounds when the "
+            "supported dependency and toolchain ranges permit."
+        ),
+        "Reconcile closed or superseded local issues against the implementation.",
+        "Do not expand an unrelated change merely to eliminate comments.",
+        "Confirm that they comply with the comments and deferred-work policy.",
+        (
+            "Temporary diagnostic exceptions and upstream workarounds require open "
+            "local issues;"
+        ),
+    )
+    for clause in required:
+        assert clause in normalized, f"missing rendered policy clause: {clause}"
+    spec = read(project, "widget-tools.spec")
+    for marker in ("TODO", "FIXME", "HACK", "XXX"):
+        assert marker not in spec, f"unexpected untracked spec marker: {marker}"
+    guide = read(project, "docs/developers-guide.md")
+    assert "## Initial packaging checklist" in guide
+    assert "## Comments, deferred work and diagnostic exceptions" in guide
+
+
 class TestEpoch:
     """Epoch appears only when it would change the upgrade ordering."""
 
@@ -122,13 +167,15 @@ class TestBuildSystem:
         for macro in expected:
             assert macro in spec
 
-    def test_custom_leaves_a_marked_gap(
+    def test_custom_documents_initial_setup(
         self, tmp_path: Path, copier: CopierFixture
     ) -> None:
-        """A custom build system leaves TODOs rather than a wrong default."""
+        """Custom builds identify setup without inventing a downstream issue."""
         project = render(tmp_path, copier, build_system="custom")
         spec = read(project, "widget-tools.spec")
-        assert "TODO: replace with the upstream build invocation." in spec
+        assert "Custom-build setup: upstream build invocation placeholder." in spec
+        assert "Custom-build setup: upstream install invocation placeholder." in spec
+        assert "Custom-build setup: package-specific BuildRequires belong here." in spec
 
 
 class TestArchitecture:
