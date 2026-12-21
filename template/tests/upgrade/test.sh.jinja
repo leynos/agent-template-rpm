@@ -26,7 +26,12 @@ test "$after" = "$before"
 set +x
 repo_query_rc=0
 installed_arch=$(rpm -q --qf '%{ARCH}' "$name")
-repo_evr=$(dnf -q repoquery --archlist="${installed_arch},noarch" --latest-limit=1 --qf '%{EVR}\n' "$name" 2>"$repo_err") ||
+# For noarch installs, let DNF include every compatible host architecture.
+arch_filter=()
+if [[ $installed_arch != noarch ]]; then
+    arch_filter=("--archlist=${installed_arch},noarch")
+fi
+repo_evr=$(dnf -q repoquery "${arch_filter[@]}" --latest-limit=1 --qf '%{EVR}\n' "$name" 2>"$repo_err") ||
     repo_query_rc=$?
 set -x
 if [ "$repo_query_rc" -ne 0 ]; then

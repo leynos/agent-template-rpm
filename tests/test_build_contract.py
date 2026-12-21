@@ -12,6 +12,7 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
 from pytest_copier.plugin import CopierFixture
 
 from tests.helpers import read, render
@@ -295,7 +296,7 @@ if sys.argv[1] == "--eval":
     second = expression.split("'")[3]
     print(-1 if first < second else 1 if first > second else 0)
 elif sys.argv[3] == "%{ARCH}":
-    print("x86_64")
+    print(os.environ["INSTALLED_ARCH"])
 else:
     print("3.2.1-1")
 """
@@ -305,7 +306,12 @@ else:
         """#!/bin/bash
 set -eu
 if [[ $* == *repoquery* ]]; then
-    [[ $* == *--archlist=x86_64,noarch* ]]
+    if [[ $INSTALLED_ARCH == noarch ]]; then
+        # The repository supplies x86_64 candidates even for noarch installs.
+        [[ $* != *--archlist=* ]]
+    else
+        [[ $* == *--archlist=x86_64,noarch* ]]
+    fi
     if [[ ${QUERY_STATUS:-0} != 0 ]]; then
         echo "repository unavailable" >&2
         exit "$QUERY_STATUS"
@@ -318,8 +324,9 @@ fi
     dnf.chmod(0o755)
 
 
+@pytest.mark.parametrize("installed_arch", ["x86_64", "noarch"])
 def test_upgrade_compares_each_repository_evr(
-    tmp_path: Path, copier: CopierFixture
+    tmp_path: Path, copier: CopierFixture, installed_arch: str
 ) -> None:
     """Repository candidate branches preserve success and failure outcomes."""
     project = render(tmp_path, copier)
@@ -329,6 +336,7 @@ def test_upgrade_compares_each_repository_evr(
     comparisons = tmp_path / "comparisons"
     env = os.environ | {
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "INSTALLED_ARCH": installed_arch,
         "CANDIDATES": str(candidates),
         "COMPARISONS": str(comparisons),
     }
