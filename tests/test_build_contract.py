@@ -345,14 +345,15 @@ else:
     dnf.write_text(
         """#!/bin/bash
 set -eu
+[[ $* != *--archlist* ]]
 if [[ $* == *upgrade* ]]; then
     touch "$UPGRADED"
 elif [[ $* == *repoquery* ]]; then
     if [[ $INSTALLED_ARCH == noarch ]]; then
         # The repository supplies x86_64 candidates even for noarch installs.
-        [[ $* != *--archlist=* ]]
+        [[ $* != *--arch=* ]]
     else
-        [[ $* == *--archlist=x86_64,noarch* ]]
+        [[ $* == *--arch=x86_64,noarch* ]]
     fi
     if [[ ${QUERY_STATUS:-0} != 0 ]]; then
         echo "repository unavailable" >&2
@@ -389,6 +390,7 @@ def test_upgrade_compares_each_repository_evr(
         ("3.2.1-1\n", 0, 1, 2, "does not sort below"),
         ("4.0-1\n", 0, 1, 2, "does not sort below"),
         ("3.0-1\n2.9-1\n", 0, 0, 4, "UPGRADE OK"),
+        ("3.0-1\n\n2.9-1\n\n", 0, 0, 4, "UPGRADE OK"),
         ("3.0-1\n4.0-1\n", 0, 1, 4, "does not sort below"),
         ("", 17, 1, 0, "failed with status 17"),
         ("invalid EVR\n", 0, 1, 0, "unexpected repository EVR"),

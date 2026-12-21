@@ -29,7 +29,7 @@ installed_arch=$(rpm -q --qf '%{ARCH}' "$name")
 # For noarch installs, let DNF include every compatible host architecture.
 arch_filter=()
 if [[ $installed_arch != noarch ]]; then
-    arch_filter=("--archlist=${installed_arch},noarch")
+    arch_filter=("--arch=${installed_arch},noarch")
 fi
 repo_evr=$(dnf -q repoquery "${arch_filter[@]}" --latest-limit=1 --qf '%{EVR}\n' "$name" 2>"$repo_err") ||
     repo_query_rc=$?
@@ -61,6 +61,8 @@ evr_pattern='^[A-Za-z0-9._:+~^-]+$'
 }
 
 while IFS= read -r candidate; do
+    # DNF 4 adds its own newline after each formatted record.
+    [[ -n $candidate ]] || continue
     [[ $candidate =~ $evr_pattern ]] || {
         echo "unexpected repository EVR: $candidate" >&2
         exit 1
