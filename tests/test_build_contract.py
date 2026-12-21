@@ -8,6 +8,7 @@ it.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import subprocess
 from dataclasses import dataclass
@@ -19,8 +20,8 @@ from pytest_copier.plugin import CopierFixture
 from tests.helpers import read, render
 
 
-def test_no_command_failure_is_masked(tmp_path: Path, copier: CopierFixture) -> None:
-    """`|| true` never guards a command whose failure should fail the build."""
+def test_static_guard_against_or_true(tmp_path: Path, copier: CopierFixture) -> None:
+    """Static guard for literal ``|| true`` alongside runtime failure tests."""
     project = render(tmp_path, copier)
     for relative_path in (
         "scripts/build-rpm.sh",
@@ -238,25 +239,78 @@ def test_smoke_ignores_absent_non_normal_files(
     assert "SMOKE OK (1 installed files checked of 2 owned)" in result.stdout
 
 
+def _install_container_stubs(tools: Path) -> None:
+    """Map the generated Podman command onto a local build tree."""
+    tools.mkdir()
+    podman = tools / "podman"
+    podman.write_text(
+        r"""#!/bin/bash
+set -eu
+for arg in "$@"; do
+    case $arg in
+        *:/out:z) export OUTPUT=${arg%:/out:z} ;;
+        SPEC_FILE=*) export "$arg" ;;
+    esac
+done
+ln -s "$OUTPUT" out
+mkdir -p work
+touch work/fixture.tar.xz
+if [[ $BLOCKED == yes ]]; then mkdir "$OUTPUT/blocked.rpm"; fi
+# Map container paths onto the fixture and run the complete inner shell.
+command=${!#}
+command=${command//\/work/.\/work}
+command=${command//\/out/.\/out}
+bash -c "$command"
+"""
+    )
+    podman.chmod(0o755)
+    for name, body in {
+        "curl": 'printf fixture > "$3"',
+        "dnf": "exit 0",
+        "rpmbuild": (
+            "mkdir -p work/rpmbuild/{RPMS,SRPMS}\n"
+            "touch work/rpmbuild/RPMS/{good,blocked}.rpm "
+            "work/rpmbuild/SRPMS/source.src.rpm"
+        ),
+    }.items():
+        tool = tools / name
+        tool.write_text(f"#!/bin/bash\nset -eu\n{body}\n")
+        tool.chmod(0o755)
+
+
+@pytest.mark.parametrize("blocked", [False, True])
 def test_binary_copy_failure_reaches_the_container(
-    tmp_path: Path, copier: CopierFixture
+    tmp_path: Path, copier: CopierFixture, blocked: bool
 ) -> None:
-    """One failed copy must fail staging even if another RPM was copied."""
+    """Run the full container command with local mounts and real find and cp."""
     project = render(tmp_path, copier)
-    script = read(project, "scripts/lib/container.bash")
-    copy = next(line for line in script.splitlines() if 'find "${topdir}/RPMS"' in line)
-    rpms = tmp_path / "RPMS"
-    rpms.mkdir()
-    (rpms / "good.rpm").touch()
-    (rpms / "blocked.rpm").touch()
-    (tmp_path / "out" / "blocked.rpm").mkdir(parents=True)
+    root = Path(project.path)
+    tools = tmp_path / "tools"
+    _install_container_stubs(tools)
     result = subprocess.run(
-        ["bash", "-c", "topdir=.\n" + copy.replace("/out/", "./out/")],
-        cwd=tmp_path,
+        ["bash", "scripts/build-rpm.sh", "fixture", "dist/test"],
+        cwd=root,
+        env=os.environ
+        | {
+            "PATH": f"{tools}:/usr/bin:/bin",
+            "BLOCKED": "yes" if blocked else "no",
+            "TARBALL_SHA256": hashlib.sha256(b"fixture").hexdigest(),
+        },
+        text=True,
+        capture_output=True,
         check=False,
     )
-    assert (tmp_path / "out" / "good.rpm").is_file()
-    assert result.returncode != 0
+    diagnostics = result.stdout + result.stderr
+    output = root / "dist/test"
+    if blocked:
+        assert result.returncode != 0, diagnostics
+        assert "blocked.rpm" in result.stderr, diagnostics
+        assert "event=container_build_failed" in result.stdout, diagnostics
+        assert not output.exists(), "A partial RPM set was published"
+    else:
+        assert result.returncode == 0, diagnostics
+        assert (output / "good.rpm").is_file(), diagnostics
+        assert (output / "blocked.rpm").is_file(), diagnostics
 
 
 def test_source_name_matches_cache_for_tag_archive(
@@ -277,14 +331,20 @@ def test_source_name_matches_cache_for_tag_archive(
     _check_download(
         Path(project.path), "3.2.1", local, "https://example.org/archive/v3.2.1.tar.gz"
     )
+    curl = tmp_path / "curl"
+    curl.write_text('#!/bin/bash\nset -eu\nprintf "%s" "$4" > "$3"\n')
+    curl.chmod(0o755)
     command = subprocess.run(
-        ["make", "-n", "checksum"],
+        ["make", "checksum"],
         cwd=project.path,
+        env=os.environ | {"PATH": f"{tmp_path}:/usr/bin:/bin"},
         capture_output=True,
         text=True,
         check=True,
     )
     assert f"TARBALL_SHA256 for {local}:" in command.stdout, command.stdout
+    digest = hashlib.sha256(b"https://example.org/archive/v3.2.1.tar.gz").hexdigest()
+    assert digest in command.stdout, "Checksum used the wrong upstream URL"
 
 
 def test_smoke_accepts_a_dangling_symlink(
