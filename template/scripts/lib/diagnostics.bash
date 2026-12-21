@@ -1,4 +1,10 @@
 #!/bin/bash
+# Produce structured build events and redact sensitive download details.
+# scripts/build-rpm.sh sources this library before the fetch, container and
+# publication helpers use log_event, redact_secrets and die. elapsed_seconds
+# reads BUILD_ELAPSED_SECONDS or Bash SECONDS. Events use target_name and
+# build_id, initialized from BUILD_ID or the process ID and RANDOM.
+
 # Keep time and identifier generation separate from event formatting.
 elapsed_seconds() {
     printf '%s' "${BUILD_ELAPSED_SECONDS:-$SECONDS}"

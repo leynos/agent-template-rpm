@@ -1,4 +1,10 @@
 #!/bin/bash
+# Build and validate a private set of RPMs before publication.
+# scripts/build-rpm.sh sources this library for build_in_container and
+# validate_staging. It supplies PODMAN, image, repo_root, spec_file, cache_file,
+# tarball, STAGING_ROOT and target_name. The build sets staging_dir for
+# validation, publication and the caller's cleanup trap.
+
 # Build the spec against the cached tarball inside a throwaway container,
 # writing the packages to a staging directory owned by this invocation. The
 # published directory is deliberately not mounted: nothing outside this

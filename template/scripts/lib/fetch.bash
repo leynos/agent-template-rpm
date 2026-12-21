@@ -1,4 +1,10 @@
 #!/bin/bash
+# Populate the shared source cache with checksum-verified downloads.
+# scripts/build-rpm.sh sources this library for checksum_matches and
+# fetch_tarball. Both use tarball_sha256 and SHA256SUM. Fetching also uses
+# CURL, tarball_url, tarball, cache_dir and cache_file, and records the
+# partial file in download_tmp for the caller's cleanup trap.
+
 # True when $1 exists and matches the expected checksum.
 checksum_matches() {
     [[ -f $1 ]] || return 1

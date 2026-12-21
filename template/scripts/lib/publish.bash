@@ -1,4 +1,10 @@
 #!/bin/bash
+# Publish validated RPMs while preserving a recoverable previous set.
+# scripts/build-rpm.sh sources this library for publish_staging, which
+# locks the target and calls replace_output. Both share target_name,
+# staging_dir and outdir_path. LOCK_DIR and FLOCK control locking, while
+# PUBLISH_EXCHANGE and PUBLISH_MV control replacement and rollback.
+
 # Replace the published directory with the staged one under an exclusive
 # per-target lock.
 #
