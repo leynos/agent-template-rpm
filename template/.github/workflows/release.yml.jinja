@@ -56,7 +56,7 @@ jobs:
       - name: Collect release assets
         run: |
           mkdir -p assets
-          find dist-artifacts -name '*.rpm' -exec cp {} assets/ \;
+          find dist-artifacts -name '*.rpm' -type f -exec cp -t assets/ {} +
           # The RPMs are unsigned, so publish a checksum manifest alongside
           # them. Generated from inside assets/ so it lists bare filenames and
           # `sha256sum -c SHA256SUMS` verifies a directory of downloads as-is.

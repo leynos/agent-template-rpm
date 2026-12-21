@@ -3,8 +3,8 @@
 *{{ package_summary }} — packaged as an RPM{% if target_fedora and target_rocky %} for Fedora {{ fedora_release }} and Rocky Linux {{ rocky_release }}{% elif target_fedora %} for Fedora {{ fedora_release }}{% elif target_rocky %} for Rocky Linux {{ rocky_release }}{% endif %}.*
 
 This repository builds [{{ package_name }} {{ upstream_version }}]({{ upstream_url }})
-from its upstream release tarball inside a podman container, publishes the
-packages atomically, and tests the result properly — in containers, with
+from its upstream release tarball inside a podman container, publishes a
+complete package set, and tests the result in containers with
 `tmt`, before it goes anywhere near a real system.
 
 ______________________________________________________________________
@@ -26,7 +26,10 @@ ______________________________________________________________________
 # Host-side checks: no network, no container runtime
 make unit
 
-# Build the RPMs
+# Set TARBALL_SHA256 in scripts/build-rpm.sh using the value from make checksum
+make checksum
+
+# Build the RPMs after setting the checksum
 make rpms
 
 # Build and run the full test suite, one podman container per plan
@@ -45,10 +48,11 @@ ______________________________________________________________________
 
 - The upstream tarball is pinned by sha256 and cached in `.build/`. Reuse is
   gated on the checksum, not on the file merely existing.
-- Each build stages its packages in a private directory and publishes them
-  to `dist/<target>/` in one atomic step, so nothing ever reads a
-  half-written output directory. A build that produced an incomplete set
-  refuses to publish and leaves the previous one in place.
+- Each build stages and validates a complete package set before publishing it
+  to `dist/<target>/`. First publication and supported exchange publication
+  are atomic. The fallback can leave the output path briefly absent, but is
+  recoverable and never exposes a partial package set. A build that produced
+  an incomplete set leaves the previous one in place.
 - Concurrent builds, and `make clean`, are serialized with file locks.
 - `make unit` covers all of that on the host with no network and no
   container runtime; `make test` then builds for real and runs the `tmt`

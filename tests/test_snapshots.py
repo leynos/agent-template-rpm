@@ -1,4 +1,11 @@
-"""Golden output covers spec variants and the executed build event schema."""
+"""Focused snapshots preserve generated spec variants and build diagnostics.
+
+The pytest-copier and temporary-directory fixtures use ``tests.helpers.render``
+and ``read`` to compare build-system, epoch and architecture output with the
+fixtures under ``tests/snapshots``. An executed build with local command stubs
+checks event order and field keys while removing variable identifiers and
+elapsed times from the comparison.
+"""
 
 from __future__ import annotations
 
@@ -43,7 +50,9 @@ def test_spec_snapshot(
     build = spec.split("%build\n", 1)[1].split("%files", 1)[0].strip()
     changelog = spec.split("%changelog\n", 1)[1].strip()
     actual = "\n".join(metadata) + f"\n%build\n{build}\n%changelog\n{changelog}\n"
-    assert actual == (SNAPSHOTS / name).read_text()
+    assert actual == (SNAPSHOTS / name).read_text(), (
+        "snapshot differs from the generated variant"
+    )
 
 
 def test_build_event_snapshot(tmp_path: Path, copier: CopierFixture) -> None:
@@ -96,5 +105,9 @@ def test_build_event_snapshot(tmp_path: Path, copier: CopierFixture) -> None:
             fields = [redactions.get(field, field) for field in fields]
             records.append(" ".join(fields))
     actual = "\n".join(records) + "\n"
-    assert "never-record-this" not in result.stdout + result.stderr
-    assert actual == (SNAPSHOTS / "build-events.txt").read_text()
+    assert "never-record-this" not in result.stdout + result.stderr, (
+        "diagnostics must not expose the download token"
+    )
+    assert actual == (SNAPSHOTS / "build-events.txt").read_text(), (
+        "snapshot differs from the generated variant"
+    )

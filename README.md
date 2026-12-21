@@ -3,7 +3,7 @@
 *A Copier template for repositories that package upstream software as RPMs.*
 
 Generated repositories build an upstream release tarball inside a podman
-container, publish the packages atomically, and exercise the result with
+container, publish a complete package set, and exercise the result with
 `tmt` plans in containers — the approach proven in
 [bash-completions-rpm](https://github.com/leynos/bash-completions-rpm).
 

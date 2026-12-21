@@ -111,6 +111,8 @@ is_noarch:
 
 package_epoch:
   type: int
+  validator: >-
+    {% if package_epoch < 0 %}Epoch must be non-negative.{% endif %}
   default: 0
   help: >-
     Epoch for the package. Use a non-zero value only to outrank a
@@ -144,6 +146,10 @@ fedora_image:
 
 target_rocky:
   type: bool
+  validator: >-
+    {% if not target_fedora and not target_rocky %}
+    Enable at least one distribution.
+    {% endif %}
   default: true
   help: 'Build and test for Rocky Linux?'
 

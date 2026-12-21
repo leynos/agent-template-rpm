@@ -108,7 +108,7 @@ def test_generated_suite_checks_runtime_build_failures(
 def _run_smoke_test(
     project_path: Path,
     tmp_path: Path,
-    states: tuple[tuple[str, str], ...],
+    states: tuple[tuple[str, str, str], ...],
     existing_files: tuple[str, ...],
 ) -> subprocess.CompletedProcess[str]:
     """Run the rendered smoke script against a small rpm-query fixture."""
@@ -117,7 +117,10 @@ def _run_smoke_test(
     states_file = tmp_path / "rpm-states"
     installed_root = tmp_path / "installed"
     states_file.write_text(
-        "".join(f"{installed_root / relative}|{state}\n" for relative, state in states),
+        "".join(
+            f"{installed_root / relative}|{state}|{flags}\n"
+            for relative, state, flags in states
+        ),
         encoding="utf-8",
     )
     for relative in existing_files:
@@ -167,7 +170,7 @@ def test_smoke_fails_when_a_normal_file_is_missing(
     result = _run_smoke_test(
         project.path,
         tmp_path,
-        (("usr/bin/widget-tools", "normal"),),
+        (("usr/bin/widget-tools", "normal", ""),),
         (),
     )
     assert result.returncode != 0, result.stdout + result.stderr
@@ -182,7 +185,10 @@ def test_smoke_ignores_absent_non_normal_files(
     result = _run_smoke_test(
         project.path,
         tmp_path,
-        (("usr/bin/widget-tools", "normal"), ("usr/share/man/widget.1", "ghost")),
+        (
+            ("usr/bin/widget-tools", "normal", ""),
+            ("usr/share/man/widget.1", "not installed", ""),
+        ),
         ("usr/bin/widget-tools",),
     )
     assert result.returncode == 0, result.stdout + result.stderr
@@ -197,7 +203,7 @@ def test_smoke_fails_when_no_normal_file_is_checked(
     result = _run_smoke_test(
         project.path,
         tmp_path,
-        (("usr/share/man/widget.1", "ghost"),),
+        (("usr/share/man/widget.1", "not installed", ""),),
         (),
     )
     assert result.returncode != 0, result.stdout + result.stderr
@@ -242,3 +248,114 @@ def test_source_name_matches_cache_for_tag_archive(
     local = source.replace("%{name}", "widget-tools").replace("%{version}", "3.2.1")
     assert f"UPSTREAM_TARBALL := {local}" in read(project, "Makefile")
     assert local in read(project, "scripts/tests/test-build-rpm.sh")
+
+
+def test_smoke_accepts_a_dangling_symlink(
+    tmp_path: Path, copier: CopierFixture
+) -> None:
+    """An installed symlink exists even while its target is absent."""
+    project = render(tmp_path, copier)
+    link = tmp_path / "installed" / "widget-link"
+    link.parent.mkdir()
+    link.symlink_to("missing-target")
+    result = _run_smoke_test(
+        project.path, tmp_path, (("widget-link", "normal", ""),), ()
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_smoke_excludes_normal_ghost_files(
+    tmp_path: Path, copier: CopierFixture
+) -> None:
+    """RPM ghost metadata does not require the payload to create a file."""
+    project = render(tmp_path, copier)
+    result = _run_smoke_test(
+        project.path,
+        tmp_path,
+        (("payload", "normal", ""), ("ghost-file", "normal", "g")),
+        ("payload",),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "SMOKE OK (1 installed files checked of 2 owned)" in result.stdout
+
+
+def _install_upgrade_stubs(bin_dir: Path) -> None:
+    """Supply candidate queries and record each RPM comparison."""
+    bin_dir.mkdir()
+    rpm = bin_dir / "rpm"
+    rpm.write_text(
+        """#!/usr/bin/env python3
+import os
+import sys
+if sys.argv[1] == "--eval":
+    expression = sys.argv[2]
+    with open(os.environ["COMPARISONS"], "a") as log:
+        log.write(expression + "\\n")
+    first = expression.split("'")[1]
+    second = expression.split("'")[3]
+    print(-1 if first < second else 1 if first > second else 0)
+elif sys.argv[3] == "%{ARCH}":
+    print("x86_64")
+else:
+    print("3.2.1-1")
+"""
+    )
+    dnf = bin_dir / "dnf"
+    dnf.write_text(
+        """#!/bin/bash
+set -eu
+if [[ $* == *repoquery* ]]; then
+    [[ $* == *--archlist=x86_64,noarch* ]]
+    if [[ ${QUERY_STATUS:-0} != 0 ]]; then
+        echo "repository unavailable" >&2
+        exit "$QUERY_STATUS"
+    fi
+    cat "$CANDIDATES"
+fi
+"""
+    )
+    rpm.chmod(0o755)
+    dnf.chmod(0o755)
+
+
+def test_upgrade_compares_each_repository_evr(
+    tmp_path: Path, copier: CopierFixture
+) -> None:
+    """Repository candidate branches preserve success and failure outcomes."""
+    project = render(tmp_path, copier)
+    bin_dir = tmp_path / "bin"
+    _install_upgrade_stubs(bin_dir)
+    candidates = tmp_path / "candidates"
+    comparisons = tmp_path / "comparisons"
+    env = os.environ | {
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "CANDIDATES": str(candidates),
+        "COMPARISONS": str(comparisons),
+    }
+    scenarios = (
+        ("", 0, 0, 0, "no distribution candidate"),
+        ("3.0-1\n", 0, 0, 2, "UPGRADE OK"),
+        ("3.2.1-1\n", 0, 1, 2, "does not sort below"),
+        ("4.0-1\n", 0, 1, 2, "does not sort below"),
+        ("3.0-1\n2.9-1\n", 0, 0, 4, "UPGRADE OK"),
+        ("3.0-1\n4.0-1\n", 0, 1, 4, "does not sort below"),
+        ("", 17, 1, 0, "failed with status 17"),
+        ("invalid EVR\n", 0, 1, 0, "unexpected repository EVR"),
+    )
+    for output, query_status, expected_status, count, message in scenarios:
+        candidates.write_text(output)
+        comparisons.write_text("")
+        result = subprocess.run(
+            ["bash", "tests/upgrade/test.sh"],
+            cwd=project.path,
+            env=env | {"QUERY_STATUS": str(query_status)},
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        diagnostics = result.stdout + result.stderr
+        assert result.returncode == expected_status, diagnostics
+        assert message in diagnostics, diagnostics
+        assert len(comparisons.read_text().splitlines()) == count, (
+            f"Wrong comparison count for candidate output {output!r}"
+        )

@@ -66,8 +66,10 @@ the bottom of the script.
    cached file is checksum-gated: it is verified against the sha256 pinned
    in the script rather than merely checked for existence, so a truncated
    file left by an interrupted run is re-fetched instead of failing the
-   build. Each download goes to a per-invocation `mktemp` file and is
-   published with a single atomic rename.
+   build. Cached filenames include their checksum, so builds pinned to
+   different archives cannot overwrite each other's cache entry. Each
+   download goes to a per-invocation `mktemp` file and is published with a
+   single atomic rename.
 3. `build_in_container` runs `podman run` against the given image, mounting
    the spec and the cached tarball read-only and a fresh per-invocation
    staging directory at `/out`. Inside the container it installs
@@ -124,7 +126,9 @@ deliberately never removes; the failure message names that path. A
 Lifecycle events are written to stdout as single-line `key=value` records
 prefixed `build_event`. Every record carries `event`, `target`, `build_id`
 and `elapsed_seconds`; a free-form `detail="..."` field, when present, is
-always last. Events cover lock acquisition, cache hit and miss, download,
+always last. Dynamic values are encoded with Bash `%q`, so spaces and double
+quotes remain within a single parseable field. Events cover lock acquisition,
+cache hit and miss, download,
 checksum failure, cache publication, staging creation, container start and
 failure, validation with package counts, publication mode and fallback
 reason, the rollback sequence, completion, and cleanup.
@@ -161,8 +165,8 @@ ______________________________________________________________________
 `scripts/tests/test-build-rpm.sh` holds the fixed cases: argument checking,
 cache reuse and re-fetch, checksum enforcement, the `podman` invocation's
 mounts, secret-URL redaction, the structured diagnostics, refusal to publish
-an incomplete build, atomic publication on both the exchange and the
-fallback path, two concurrent builds of one target, fallback rollback and
+an incomplete build, atomic exchange publication and recoverable fallback
+publication, two concurrent builds of one target, fallback rollback and
 rollback failure, `clean` waiting for an in-flight build, and failed and
 cancelled builds leaving no staging directories, temporary files or held
 locks. Its concurrency cases are driven by FIFO handshakes rather than

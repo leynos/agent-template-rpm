@@ -1,4 +1,10 @@
-"""Helpers for rendering the template under test."""
+"""Shared inputs and file helpers for the parent template tests.
+
+Test modules import ``render`` to combine ``DEFAULT_ANSWERS`` with each case's
+answers through the pytest-copier fixture. ``read`` and ``exists`` inspect the
+rendered project, while ``tool_available`` selects installed external gates.
+The fixed defaults keep package identity and changelog dates reproducible.
+"""
 
 from __future__ import annotations
 

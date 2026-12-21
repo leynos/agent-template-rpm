@@ -1,11 +1,21 @@
-"""Dictionary queries preserve inputs and commands expose transport failures."""
+"""Exercise dictionary refresh policy through fake transports and temporary caches.
+
+pytest's tmp_path and monkeypatch fixtures isolate filesystem and network
+boundaries. Tests cover refresh status, cache/source transitions and failures,
+as well as the generator's read-only loading and pure rendering interfaces.
+"""
 
 from __future__ import annotations
 
 import contextlib
+import http.client
+import io
+import json
+import urllib.request
 from dataclasses import dataclass, field
+from email.message import Message
 from pathlib import Path
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
 import pytest
@@ -33,7 +43,9 @@ def successful_fetch(
     request: Request,
 ) -> contextlib.AbstractContextManager[rollout.DictionaryResponse]:
     """Supply the response without contacting a server."""
-    assert request.full_url == URL
+    assert request.full_url == URL, (
+        f"transport received unexpected URL {request.full_url!r}"
+    )
     return contextlib.nullcontext(Response())
 
 
@@ -54,17 +66,27 @@ def test_refresh_statuses(tmp_path: Path, command: str, status: str) -> None:
     metadata = tmp_path / ".typos-oxendict-base.json"
     if status != "refreshed":
         cache.write_bytes(PAYLOAD)
-        metadata.write_text('{"etag": "revision-1"}')
+        metadata.write_text(json.dumps({"etag": "revision-1", "source": URL}))
     transport = unavailable_fetch if status == "stale-cache" else successful_fetch
     source = rollout.HttpSource(URL, transport)
     offline = status == "offline-cache"
     if command == "main":
-        result = generator.main(repository=tmp_path, source=source, offline=offline)
-        assert (tmp_path / "typos.toml").is_file()
+        generated = generator.main(repository=tmp_path, source=source, offline=offline)
+        result = generated.refresh
+        assert generated.output == tmp_path / "typos.toml", (
+            "main returned the wrong destination"
+        )
+        assert (tmp_path / "typos.toml").is_file(), (
+            f"{command} did not write configuration for {status}"
+        )
     else:
         result = rollout.refresh_base(source, cache, metadata=metadata, offline=offline)
-    assert result.status == status
-    assert rollout.load_dictionary(cache).accepted == ("rpmbuild",)
+    assert result.status == status, (
+        f"{command} returned {result.status!r} for {status!r}"
+    )
+    assert rollout.load_dictionary(cache).accepted == ("rpmbuild",), (
+        f"{command} produced an unexpected dictionary for {status}"
+    )
 
 
 def test_queries_are_read_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -76,9 +98,16 @@ def test_queries_are_read_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         pytest.fail("query accessed network")
 
     monkeypatch.setattr("urllib.request.urlopen", reject_network)
-    assert generator.dictionary_from_cache(tmp_path).accepted == ("rpmbuild",)
-    assert generator.render_config(tmp_path)
-    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == before
+    monkeypatch.setattr("urllib.request.build_opener", reject_network)
+    assert generator.dictionary_from_cache(tmp_path).accepted == ("rpmbuild",), (
+        "cache query returned unexpected accepted words"
+    )
+    assert generator.render_config(generator.dictionary_from_cache(tmp_path)), (
+        "render query returned empty configuration"
+    )
+    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == before, (
+        "query modified the input directory"
+    )
 
 
 def test_cache_read_error_is_visible(
@@ -105,31 +134,14 @@ def test_explicit_local_source(tmp_path: Path) -> None:
     source.write_bytes(PAYLOAD)
     cache = tmp_path / "cache"
     metadata = tmp_path / "metadata"
-    assert rollout.refresh_base(source, cache, metadata=metadata).status == "refreshed"
-    assert rollout.refresh_base(source, cache, metadata=metadata).status == "current"
+    assert (
+        rollout.refresh_base(source, cache, metadata=metadata).status == "refreshed"
+    ), "new local source did not refresh the cache"
+    assert rollout.refresh_base(source, cache, metadata=metadata).status == "current", (
+        "unchanged local source did not remain current"
+    )
     with pytest.raises(ValueError, match="HTTPS"):
         rollout.refresh_base(str(source), cache, metadata=metadata)
-
-
-def test_response_read_failure_uses_cache(tmp_path: Path) -> None:
-    """A timeout while consuming the response retains a usable cache."""
-
-    class InterruptedResponse(Response):
-        def read(self) -> bytes:
-            raise TimeoutError("read timed out")
-
-    def fetch(
-        request: Request,
-    ) -> contextlib.AbstractContextManager[rollout.DictionaryResponse]:
-        return contextlib.nullcontext(InterruptedResponse(headers={"ETag": "new"}))
-
-    cache = tmp_path / "cache"
-    cache.write_bytes(PAYLOAD)
-    result = rollout.refresh_base(
-        rollout.HttpSource(URL, fetch), cache, metadata=tmp_path / "metadata"
-    )
-    assert result.status == "stale-cache"
-    assert cache.read_bytes() == PAYLOAD
 
 
 def test_transport_failure_without_cache_raises(tmp_path: Path) -> None:
@@ -140,3 +152,220 @@ def test_transport_failure_without_cache_raises(tmp_path: Path) -> None:
             tmp_path / "cache",
             metadata=tmp_path / "metadata",
         )
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_http_not_modified(tmp_path: Path, cached: bool) -> None:
+    """HTTPError 304 requires a valid cache and retains its bytes."""
+    cache = tmp_path / "cache"
+    metadata = tmp_path / "metadata"
+    metadata.write_text(json.dumps({"source": URL, "etag": "revision-1"}))
+    if cached:
+        cache.write_bytes(PAYLOAD)
+
+    def fetch(
+        request: Request,
+    ) -> contextlib.AbstractContextManager[rollout.DictionaryResponse]:
+        raise HTTPError(URL, 304, "Not Modified", Message(), io.BytesIO())
+
+    source = rollout.HttpSource(URL, fetch)
+    if cached:
+        result = rollout.refresh_base(source, cache, metadata=metadata)
+        assert result.status == "current", "304 with a usable cache must remain current"
+        assert cache.read_bytes() == PAYLOAD, "304 must not replace cached bytes"
+    else:
+        with pytest.raises(HTTPError):
+            rollout.refresh_base(source, cache, metadata=metadata)
+
+
+@pytest.mark.parametrize("scenario", ["missing-cache", "changed-url", "invalid-cache"])
+def test_stale_validators_are_discarded(tmp_path: Path, scenario: str) -> None:
+    """Validators cannot describe missing bytes or a different source."""
+    cache = tmp_path / "cache"
+    metadata = tmp_path / "metadata"
+    metadata.write_text(json.dumps({"source": URL, "etag": "revision-1"}))
+    current_url = URL
+    if scenario == "changed-url":
+        cache.write_bytes(PAYLOAD)
+        current_url = "https://example.org/new-dictionary.toml"
+    if scenario == "invalid-cache":
+        cache.write_bytes(b"not toml")
+
+    def fetch(
+        request: Request,
+    ) -> contextlib.AbstractContextManager[rollout.DictionaryResponse]:
+        assert not request.has_header("If-none-match"), f"{scenario} reused stale ETag"
+        assert not request.has_header("If-modified-since"), (
+            f"{scenario} reused stale date"
+        )
+        return contextlib.nullcontext(Response())
+
+    result = rollout.refresh_base(
+        rollout.HttpSource(current_url, fetch), cache, metadata=metadata
+    )
+    assert result.status == "refreshed", f"{scenario} must fetch a new dictionary"
+    assert cache.read_bytes() == PAYLOAD, f"{scenario} did not repair the cache"
+
+
+def test_undecodable_metadata_is_ignored(tmp_path: Path) -> None:
+    """Invalid metadata encoding cannot prevent an unconditional refresh."""
+    metadata = tmp_path / "metadata"
+    metadata.write_bytes(b"\xff")
+    result = rollout.refresh_base(
+        rollout.HttpSource(URL, successful_fetch), tmp_path / "cache", metadata=metadata
+    )
+    assert result.status == "refreshed", "invalid UTF-8 metadata must be replaced"
+
+
+@pytest.mark.parametrize(
+    "error",
+    [TimeoutError("read timed out"), http.client.IncompleteRead(b"partial", 100)],
+)
+def test_truncated_response_retains_cache(tmp_path: Path, error: Exception) -> None:
+    """IncompleteRead is a transport failure covered by a valid cache."""
+
+    class TruncatedResponse(Response):
+        def read(self) -> bytes:
+            raise error
+
+    def fetch(
+        request: Request,
+    ) -> contextlib.AbstractContextManager[rollout.DictionaryResponse]:
+        return contextlib.nullcontext(TruncatedResponse())
+
+    cache = tmp_path / "cache"
+    cache.write_bytes(PAYLOAD)
+    result = rollout.refresh_base(
+        rollout.HttpSource(URL, fetch), cache, metadata=tmp_path / "metadata"
+    )
+    assert result.status == "stale-cache", "truncated HTTP response must use the cache"
+    assert cache.read_bytes() == PAYLOAD, "truncated bytes replaced the valid cache"
+
+
+@pytest.mark.parametrize("scheme", ["http", "ftp"])
+def test_https_redirect_rejects_downgrade(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scheme: str
+) -> None:
+    """A downgrade redirect is rejected before contacting its destination."""
+    original_builder = urllib.request.build_opener
+    contacted: list[str] = []
+
+    class Redirect(urllib.request.HTTPSHandler):
+        def https_open(self, request: Request) -> http.client.HTTPResponse:
+            headers = Message()
+            headers["Location"] = f"{scheme}://example.org/insecure.toml"
+            return self.parent.error(
+                "https", request, io.BytesIO(), 302, "Found", headers
+            )
+
+    class Insecure(urllib.request.HTTPHandler):
+        def http_open(self, request: Request) -> http.client.HTTPResponse:
+            contacted.append(request.full_url)
+            pytest.fail("insecure redirect destination was contacted")
+
+    def build_opener(
+        *handlers: urllib.request.BaseHandler,
+    ) -> urllib.request.OpenerDirector:
+        return original_builder(*handlers, Redirect(), Insecure())
+
+    monkeypatch.setattr(urllib.request, "build_opener", build_opener)
+    cache = tmp_path / "cache"
+    with pytest.raises(URLError, match="HTTPS"):
+        rollout.refresh_base(URL, cache, metadata=tmp_path / "metadata")
+    assert not contacted, "the opener contacted the insecure redirect"
+    assert not cache.exists(), "redirected payload was cached"
+
+
+def test_metadata_permission_error_propagates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Best-effort metadata decoding must preserve filesystem errors."""
+    original_read = Path.read_text
+    metadata = tmp_path / "metadata"
+
+    def read(path: Path, encoding: str | None = None) -> str:
+        if path == metadata:
+            raise PermissionError("metadata unreadable")
+        return original_read(path, encoding=encoding)
+
+    monkeypatch.setattr(Path, "read_text", read)
+    with pytest.raises(PermissionError, match="metadata unreadable"):
+        rollout.refresh_base(
+            rollout.HttpSource(URL, successful_fetch),
+            tmp_path / "cache",
+            metadata=metadata,
+        )
+
+
+def test_refresh_source_cache_transition_sequence(tmp_path: Path) -> None:
+    """Validators follow the source and usable cache through a refresh sequence."""
+    cache = tmp_path / "cache"
+    metadata = tmp_path / "metadata"
+    current_url = URL
+    expected_validator = False
+    observed: list[tuple[str, bool]] = []
+
+    def fetch(
+        request: Request,
+    ) -> contextlib.AbstractContextManager[rollout.DictionaryResponse]:
+        conditional = request.has_header("If-none-match")
+        observed.append((request.full_url, conditional))
+        assert conditional == expected_validator, (
+            f"unexpected validators at {observed!r}"
+        )
+        return contextlib.nullcontext(Response())
+
+    for transition in [
+        "initial",
+        "reuse",
+        "delete-cache",
+        "reuse",
+        "change-source",
+        "reuse",
+        "corrupt-cache",
+        "reuse",
+    ]:
+        match transition:
+            case "delete-cache":
+                cache.unlink()
+                expected_validator = False
+            case "change-source":
+                current_url = "https://example.org/replacement.toml"
+                expected_validator = False
+            case "corrupt-cache":
+                cache.write_bytes(b"not a dictionary")
+                expected_validator = False
+            case "initial":
+                expected_validator = False
+            case "reuse":
+                expected_validator = True
+        result = rollout.refresh_base(
+            rollout.HttpSource(current_url, fetch), cache, metadata=metadata
+        )
+        expected_status = "current" if expected_validator else "refreshed"
+        assert result.status == expected_status, (
+            f"{transition} returned {result.status}"
+        )
+        assert result.dictionary.accepted == ("rpmbuild",), (
+            f"{transition} returned wrong bytes"
+        )
+    assert len(observed) == 8, "the refresh sequence omitted a transport observation"
+
+
+def test_typed_cache_states(tmp_path: Path) -> None:
+    """Cache reads distinguish missing, corrupt and valid input states."""
+    cache = tmp_path / "cache"
+    assert rollout.load_cache(cache).status is rollout.CacheStatus.MISSING, (
+        "missing cache was not identified"
+    )
+    cache.write_text("invalid")
+    assert rollout.load_cache(cache).status is rollout.CacheStatus.INVALID, (
+        "corrupt cache was not identified"
+    )
+    cache.write_bytes(PAYLOAD)
+    state = rollout.load_cache(cache)
+    assert state.status is rollout.CacheStatus.VALID, "valid cache was not identified"
+    assert state.dictionary is not None, "valid cache lacks a dictionary"
+    assert state.dictionary.accepted == ("rpmbuild",), (
+        "cache state has wrong dictionary"
+    )

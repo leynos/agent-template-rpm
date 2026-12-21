@@ -45,14 +45,18 @@ fi
 files=$(rpm -ql "$name")
 test -n "$files"
 
+# Ghost entries can have a normal state even though RPM creates no file.
+# Collect the query first so a partial response cannot hide a query failure.
+file_states=$(rpm -q --qf '[%{FILENAMES}|%{FILESTATES:fstate}|%{FILEFLAGS:fflags}\n]' "$name")
 checked=0
 missing=0
-while IFS='|' read -r path state; do
+while IFS='|' read -r path state flags; do
     [ -n "$path" ] || continue
     [ "$state" = normal ] || continue
+    [[ $flags == *g* ]] && continue
     checked=$((checked + 1))
-    [ -e "$path" ] || { echo "MISSING: $path" >&2; missing=$((missing + 1)); }
-done < <(rpm -q --qf '[%{FILENAMES}|%{FILESTATES:fstate}\n]' "$name")
+    [ -e "$path" ] || [ -L "$path" ] || { echo "MISSING: $path" >&2; missing=$((missing + 1)); }
+done <<<"$file_states"
 
 test "$missing" -eq 0
 # A package whose every file was excluded would otherwise pass vacuously.

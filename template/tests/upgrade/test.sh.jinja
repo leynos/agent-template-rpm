@@ -17,17 +17,16 @@ dnf -y upgrade "$name"
 after=$(rpm -q --qf '%{EVR}' "$name")
 test "$after" = "$before"
 
-# Whatever the distribution offers must compare as older. --latest-limit=1
-# makes dnf pick the highest candidate by RPM version ordering; sorting the
-# lines here instead would order them lexically, which gets version
-# comparisons wrong (2.9 would beat 2.10).
+# Compare the highest candidate for each compatible architecture using RPM
+# ordering. A noarch candidate can also supersede an architecture-specific build.
 #
 # The query's own failure is a real failure of this test, not something to
 # swallow: a broken repository configuration would otherwise look exactly
 # like "no candidate" and quietly weaken the assertion.
 set +x
 repo_query_rc=0
-repo_evr=$(dnf -q repoquery --latest-limit=1 --qf '%{EVR}\n' "$name" 2>"$repo_err") ||
+installed_arch=$(rpm -q --qf '%{ARCH}' "$name")
+repo_evr=$(dnf -q repoquery --archlist="${installed_arch},noarch" --latest-limit=1 --qf '%{EVR}\n' "$name" 2>"$repo_err") ||
     repo_query_rc=$?
 set -x
 if [ "$repo_query_rc" -ne 0 ]; then
@@ -51,26 +50,25 @@ fi
 # look like EVRs first. This keeps the quoting of the generated expression
 # well defined and catches malformed query output early.
 evr_pattern='^[A-Za-z0-9._:+~^-]+$'
-[[ $repo_evr =~ $evr_pattern ]] || {
-    echo "unexpected repository EVR: $repo_evr" >&2
-    exit 1
-}
 [[ $after =~ $evr_pattern ]] || {
     echo "unexpected installed EVR: $after" >&2
     exit 1
 }
 
-# rpm.vercmp compares full EVR strings; -1 means the candidate is older.
-# Checking both directions means a comparison that silently returned 0 could
-# not pass.
-forward=$(rpm --eval "%{lua:print(rpm.vercmp('${repo_evr}', '${after}'))}")
-reverse=$(rpm --eval "%{lua:print(rpm.vercmp('${after}', '${repo_evr}'))}")
-if [ "$forward" != "-1" ] || [ "$reverse" != "1" ]; then
-    echo "FAIL: ${repo_evr} does not sort below ${after}" >&2
-    echo "  forward=${forward} reverse=${reverse}" >&2
-    echo "  Raise the Epoch in the spec if the distribution ships a higher" >&2
-    echo "  version than the one packaged here." >&2
-    exit 1
-fi
+while IFS= read -r candidate; do
+    [[ $candidate =~ $evr_pattern ]] || {
+        echo "unexpected repository EVR: $candidate" >&2
+        exit 1
+    }
+    # Check both directions so a comparison returning zero cannot pass.
+    forward=$(rpm --eval "%{lua:print(rpm.vercmp('${candidate}', '${after}'))}")
+    reverse=$(rpm --eval "%{lua:print(rpm.vercmp('${after}', '${candidate}'))}")
+    if [ "$forward" != "-1" ] || [ "$reverse" != "1" ]; then
+        echo "FAIL: ${candidate} does not sort below ${after}" >&2
+        echo "  forward=${forward} reverse=${reverse}" >&2
+        echo "  Raise the Epoch above the distribution EVR if needed." >&2
+        exit 1
+    fi
+done <<<"$repo_evr"
 
 echo "UPGRADE OK"

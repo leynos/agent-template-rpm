@@ -31,7 +31,7 @@
 #   Lifecycle events are written to stdout as single-line key=value records
 #   prefixed with "build_event", so a CI log can be grepped or parsed. Every
 #   record carries event, target, build_id and elapsed_seconds. A free-form
-#   detail="..." field, when present, is always last.
+#   detail field, when present, is always last. Values use Bash %q.
 #
 #   Secrets never reach the log. TARBALL_URL is overridable and may carry
 #   userinfo or a query token, so it is never logged, in whole or in part;
@@ -97,6 +97,7 @@ tarball="{{ package_name }}-${version}.{{ source_archive_extension }}"
 tarball_url=${TARBALL_URL}
 tarball_sha256=${TARBALL_SHA256}
 cache_dir=${CACHE_DIR}
+cache_file=${cache_dir}/${tarball}.${tarball_sha256}
 
 download_tmp=
 staging_dir=
@@ -107,16 +108,16 @@ if [[ ! ${build_id} =~ ^[a-zA-Z0-9._-]+$ ]]; then
     build_id="$$-${RANDOM}"
 fi
 
-# One structured diagnostic record. Extra arguments are appended verbatim and
-# are expected to be key=value.
+# Encode every field centrally using shell-compatible quoting.
 log_event() {
-    local event=$1
+    local event=$1 field key value
     shift
-    printf 'build_event event=%s target=%s build_id=%s elapsed_seconds=%s' \
-        "${event}" "${target_name}" "${build_id}" "${SECONDS}"
-    local field
-    for field in "$@"; do
-        printf ' %s' "${field}"
+    printf 'build_event'
+    for field in "event=${event}" "target=${target_name}" "build_id=${build_id}" \
+        "elapsed_seconds=${SECONDS}" "$@"; do
+        key=${field%%=*}
+        value=${field#*=}
+        printf ' %s=%q' "${key}" "${value}"
     done
     printf '\n'
 }
@@ -129,7 +130,7 @@ redact_secrets() {
 }
 
 die() {
-    log_event build_failed "detail=\"$*\""
+    log_event build_failed "detail=$*"
     echo "$0: $*" >&2
     exit 1
 }
@@ -180,7 +181,7 @@ checksum_matches() {
 }
 
 # Fetch the upstream tarball into the shared cache, leaving a file at
-# "${cache_dir}/${tarball}" whose checksum matches ${tarball_sha256}.
+# "${cache_file}" whose checksum matches ${tarball_sha256}.
 #
 # The cache is shared between targets and between concurrent runs: two make
 # invocations, or two direct calls to this script, can reach here at once.
@@ -193,9 +194,12 @@ fetch_tarball() {
     [[ -n ${tarball_sha256} ]] ||
         die "no upstream checksum is set; run 'make checksum' and paste the value into TARBALL_SHA256"
 
+    [[ ${tarball_sha256} =~ ^[[:xdigit:]]{64}$ ]] ||
+        die "the upstream checksum must contain 64 hexadecimal digits"
+
     mkdir -p "${cache_dir}"
 
-    if checksum_matches "${cache_dir}/${tarball}"; then
+    if checksum_matches "${cache_file}"; then
         log_event cache_hit "tarball=${tarball}"
         return
     fi
@@ -213,7 +217,7 @@ fetch_tarball() {
         log_event checksum_failed "tarball=${tarball}"
         die "checksum mismatch for downloaded ${tarball}"
     fi
-    mv -f "${download_tmp}" "${cache_dir}/${tarball}"
+    mv -f "${download_tmp}" "${cache_file}"
     download_tmp=
     log_event cache_published "tarball=${tarball}"
 }
@@ -233,7 +237,7 @@ build_in_container() {
     # shellcheck disable=SC2016
     if ! "${PODMAN}" run --rm \
         -v "${repo_root}/${spec_file}:/work/${spec_file}:ro,z" \
-        -v "${cache_dir}/${tarball}:/work/${tarball}:ro,z" \
+        -v "${cache_file}:/work/${tarball}:ro,z" \
         -v "${staging_dir}:/out:z" \
         -e "SPEC_FILE=${spec_file}" \
         "${image}" \
@@ -271,7 +275,7 @@ validate_staging() {
 
     if [[ ${#missing[@]} -ne 0 ]]; then
         log_event validation_failed "binaries=${binaries}" "srpms=${srpms}" \
-            "detail=\"missing ${missing[*]}\""
+            "detail=missing ${missing[*]}"
         die "incomplete build for ${target_name}, missing: ${missing[*]}"
     fi
     log_event validation_ok "binaries=${binaries}" "srpms=${srpms}"

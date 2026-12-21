@@ -211,7 +211,7 @@ class Sandbox:
     def seed_cache(self, state: str) -> set:
         """Set the cache to one of absent/valid/corrupt/interrupted."""
         self.cache.mkdir(parents=True, exist_ok=True)
-        target = self.cache / TARBALL
+        target = self.cache / f"{TARBALL}.{self.digest}"
         if state == "valid":
             shutil.copyfile(self.fixture, target)
         elif state == "corrupt":
@@ -361,7 +361,7 @@ def check_executed_case(case: dict, sandbox: Sandbox, bindir: Path) -> None:
         # the output and the cache but keeps the lock directory.
         if sandbox.out.exists():
             raise CheckFailure(f"clean left the output in place (was {before_state})")
-        if (sandbox.cache / TARBALL).exists():
+        if (sandbox.cache / f"{TARBALL}.{sandbox.digest}").exists():
             raise CheckFailure("clean left the cached tarball in place")
         if not sandbox.locks.is_dir():
             raise CheckFailure("clean removed the lock directory")
@@ -389,20 +389,27 @@ def run_cancelled_build(sandbox: Sandbox, extra: dict) -> subprocess.CompletedPr
         env=env,
         start_new_session=True,
     )
-    # O_NONBLOCK so a stub that never starts cannot wedge the checker.
-    fd = os.open(started, os.O_RDONLY | os.O_NONBLOCK)
     try:
-        ready, _, _ = select.select([fd], [], [], 60)
-        if not ready:
-            proc.kill()
-            raise CheckFailure("the container stub never announced its start")
-        os.read(fd, 64)
-    finally:
-        os.close(fd)
+        # O_NONBLOCK so a stub that never starts cannot wedge the checker.
+        fd = os.open(started, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            ready, _, _ = select.select([fd], [], [], 60)
+            if not ready:
+                raise CheckFailure("the container stub never announced its start")
+            os.read(fd, 64)
+        finally:
+            os.close(fd)
 
-    os.killpg(proc.pid, signal.SIGTERM)
-    stdout, stderr = proc.communicate(timeout=60)
-    return subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
+        os.killpg(proc.pid, signal.SIGTERM)
+        stdout, stderr = proc.communicate(timeout=60)
+        return subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
+    finally:
+        # Descendants may retain the pipes and locks after the parent exits.
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.communicate()
 
 
 def executed_cases(rng: random.Random, limit: int) -> list:
@@ -459,6 +466,7 @@ class ModelState:
         self.publishing_fallback = False  # inside the documented absent window
         self.activity_holders = 0
         self.publish_lock_held = False
+        self.publish_owner = None
         self.cache = "absent"
         self.staging = {}
         self.recovery = {}
@@ -487,6 +495,7 @@ def build_steps(name: str, scenario: dict):
         if state.publish_lock_held:
             raise _LockContended()
         state.publish_lock_held = True
+        state.publish_owner = name
         state.in_critical += 1
 
     def publish(state):
@@ -514,7 +523,9 @@ def build_steps(name: str, scenario: dict):
             raise _BuildAborted()
 
     def release_publish_lock(state):
+        assert state.publish_owner == name
         state.publish_lock_held = False
+        state.publish_owner = None
         state.in_critical -= 1
 
     def release_activity(state):
@@ -578,13 +589,15 @@ def run_schedule(participants: dict, order: list) -> list:
             # if this build left any, deliberately survives.
             for remaining_label, _ in pending[who]:
                 if remaining_label.endswith("release_publish"):
-                    if state.publish_lock_held:
+                    if state.publish_owner == who:
                         state.in_critical -= 1
-                    state.publish_lock_held = False
+                        state.publish_lock_held = False
+                        state.publish_owner = None
                 if remaining_label.endswith("release_activity"):
                     state.activity_holders -= 1
             state.staging.pop(who, None)
-            state.publishing_fallback = False
+            if state.publish_owner is None:
+                state.publishing_fallback = False
             pending[who] = []
             aborted.add(who)
             return True
@@ -611,6 +624,8 @@ def run_schedule(participants: dict, order: list) -> list:
         # I2: clean only ever removes with no activity lock held.
         if label == "clean:remove" and state.activity_holders != 0:
             violations.append("clean removed state while an activity lock was held")
+        if state.in_critical < 0:
+            violations.append("negative publication lock accounting")
         # The publication lock is mutually exclusive.
         if state.in_critical > 1:
             violations.append("two builds inside the publication critical section")

@@ -34,7 +34,7 @@ tests_run=0
 tests_failed=0
 current_test=
 
-workdir=$(mktemp -d)
+workdir=$(mktemp -d --tmpdir 'rpm unit.XXXXXX')
 trap 'rm -rf "${workdir}"' EXIT
 
 # --- harness ----------------------------------------------------------------
@@ -126,9 +126,11 @@ set -euo pipefail
 printf '%s\n' "$@" >>"${PODMAN_STUB_LOG}"
 
 out=
+archive=
 for arg in "$@"; do
     case ${arg} in
         *:/out:z) out=${arg%%:/out:z} ;;
+        *:/work/"${TARBALL}":ro,z) archive=${arg%:/work/"${TARBALL}":ro,z} ;;
     esac
 done
 [[ -n ${out} ]] || { echo "podman stub: no /out mount in argv" >&2; exit 64; }
@@ -151,6 +153,10 @@ if [[ -n ${PODMAN_STUB_STARTED_FIFO:-} ]]; then
 fi
 if [[ -n ${PODMAN_STUB_WAIT_FIFO:-} ]]; then
     read -r _ <"${PODMAN_STUB_WAIT_FIFO}"
+fi
+
+if [[ -n ${PODMAN_STUB_EXPECT_SHA:-} ]]; then
+    echo "${PODMAN_STUB_EXPECT_SHA}  ${archive}" | sha256sum -c --status -
 fi
 
 if [[ -n ${PODMAN_STUB_FAIL:-} ]]; then
@@ -190,6 +196,31 @@ exec mv "$@"
 STUB
 chmod +x "${stub_bin}/publish-mv"
 
+# Acknowledges an exclusive acquisition only after a nonblocking attempt
+# proves that the lock is held. Missing calls never acknowledge the FIFO.
+cat >"${stub_bin}/flock" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $1 == -x && -n ${FLOCK_ACK_FIFO:-} ]]; then
+    if flock -n "$@"; then
+        exit 0
+    fi
+    echo blocked >"${FLOCK_ACK_FIFO}"
+fi
+exec flock "$@"
+STUB
+chmod +x "${stub_bin}/flock"
+
+await_lock_attempt() {
+    local fifo=$1 fd
+    exec {fd}<>"${fifo}"
+    if ! read -r -t 10 -u "${fd}" _; then
+        fail "lock acquisition was not attempted: ${fifo}"
+        exit 1
+    fi
+    exec {fd}>&-
+}
+
 # First value of <key> on the first build_event record for <event>.
 log_field() {
     local file=$1 event=$2 key=$3
@@ -204,9 +235,10 @@ has_event() {
 # Environment shared by every invocation of the script under test for a case.
 case_env() {
     local case_dir=$1
-    echo \
+    printf '%s\0' \
         "CURL=${stub_bin}/curl" \
         "PODMAN=${stub_bin}/podman" \
+        "FLOCK=${stub_bin}/flock" \
         "CURL_STUB_LOG=${case_dir}/curl.log" \
         "PODMAN_STUB_LOG=${case_dir}/podman.log" \
         "CURL_STUB_FIXTURE=${fixture}" \
@@ -231,8 +263,9 @@ run_build() {
     shift
     prepare_case "${case_dir}"
     local rc=0
-    # shellcheck disable=SC2046  # deliberate word splitting of the env list
-    env $(case_env "${case_dir}") "$@" \
+    local -a assignments
+    mapfile -d '' -t assignments < <(case_env "${case_dir}")
+    env "${assignments[@]}" "$@" \
         "${under_test}" fake-image "${case_dir}/out" \
         >"${case_dir}/output" 2>&1 || rc=$?
     echo "${rc}"
@@ -250,8 +283,9 @@ bg_pid=
 start_build_bg() {
     local case_dir=$1 output=$2
     shift 2
-    # shellcheck disable=SC2046  # deliberate word splitting of the env list
-    setsid env $(case_env "${case_dir}") "$@" \
+    local -a assignments
+    mapfile -d '' -t assignments < <(case_env "${case_dir}")
+    setsid env "${assignments[@]}" "$@" \
         "${under_test}" fake-image "${case_dir}/out" \
         >"${output}" 2>&1 &
     bg_pid=$!
@@ -272,7 +306,7 @@ stray_staging() {
 }
 
 cached_tarball() {
-    echo "$1/cache/${TARBALL}"
+    echo "$1/cache/${TARBALL}.${fixture_sha256}"
 }
 
 # The package set held in a directory, as "<file>:<tag>" lines, sorted.
@@ -386,6 +420,13 @@ assert_contains "${c}/output" 'no upstream checksum is set' \
     'the missing-checksum message names what to do'
 assert_eq 0 "$(curl_calls "${c}")" 'nothing is downloaded without a checksum'
 
+start 'rejects malformed checksums before using them in cache paths'
+c="${workdir}/bad-pin"
+rc=$(run_build "${c}" TARBALL_SHA256='not/a/digest')
+[[ ${rc} -ne 0 ]] || fail 'accepted a malformed checksum'
+assert_contains "${c}/output" '64 hexadecimal digits' 'invalid pin diagnostic'
+assert_eq 0 "$(curl_calls "${c}")" 'nothing is downloaded for an invalid pin'
+
 start 'downloads, builds and publishes on a cold cache'
 c="${workdir}/cold"
 rc=$(run_build "${c}" PODMAN_STUB_TAG=first)
@@ -467,6 +508,27 @@ assert_contains "${c}/output" 'incomplete build' 'incomplete build message'
 assert_published_set "${c}" good 'the previous complete set survives'
 assert_eq '' "$(stray_staging "${c}")" 'staging directories left behind'
 assert_locks_free "${c}" 'after an incomplete build'
+
+start 'shared cache keeps distinct checksum pins stable through container start'
+c="${workdir}/cache-pins"
+prepare_case "${c}"
+started="${c}/started.fifo"
+waiting="${c}/wait.fifo"
+mkfifo "${started}" "${waiting}"
+start_build_bg "${c}" "${c}/a.out" \
+    PODMAN_STUB_EXPECT_SHA="${fixture_sha256}" \
+    PODMAN_STUB_STARTED_FIFO="${started}" PODMAN_STUB_WAIT_FIFO="${waiting}"
+pin_pid=${bg_pid}
+read -r _ <"${started}"
+printf 'another upstream release' >"${c}/other-fixture"
+other_sha=$(sha256sum "${c}/other-fixture" | cut -d' ' -f1)
+rc=$(run_build "${c}" CURL_STUB_FIXTURE="${c}/other-fixture" \
+    TARBALL_SHA256="${other_sha}" PODMAN_STUB_EXPECT_SHA="${other_sha}")
+assert_eq 0 "${rc}" 'second digest build'
+echo go >"${waiting}"
+wait "${pin_pid}" || fail "first digest was replaced: $(cat "${c}/a.out")"
+assert_file "$(cached_tarball "${c}")" 'first digest retained'
+assert_file "${c}/cache/${TARBALL}.${other_sha}" 'second digest retained'
 
 # --- cases: diagnostics and secret handling ---------------------------------
 
@@ -589,7 +651,9 @@ announce_a="${c}/announce-a.fifo"
 wait_a="${c}/wait-a.fifo"
 announce_b="${c}/announce-b.fifo"
 wait_b="${c}/wait-b.fifo"
-mkfifo "${announce_a}" "${wait_a}" "${announce_b}" "${wait_b}"
+lock_a="${c}/lock-a.fifo"
+lock_b="${c}/lock-b.fifo"
+mkfifo "${announce_a}" "${wait_a}" "${announce_b}" "${wait_b}" "${lock_a}" "${lock_b}"
 
 rc=$(run_build "${c}" PODMAN_STUB_TAG=previous)
 assert_eq 0 "${rc}" 'exit status priming the previous set'
@@ -597,11 +661,13 @@ assert_eq 0 "${rc}" 'exit status priming the previous set'
 prepare_case "${c}"
 start_build_bg "${c}" "${c}/a.out" \
     PODMAN_STUB_TAG=build-a \
+    FLOCK_ACK_FIFO="${lock_a}" \
     PREPUBLISH_ANNOUNCE_FIFO="${announce_a}" \
     PREPUBLISH_WAIT_FIFO="${wait_a}"
 pid_a=${bg_pid}
 start_build_bg "${c}" "${c}/b.out" \
     PODMAN_STUB_TAG=build-b \
+    FLOCK_ACK_FIFO="${lock_b}" \
     PREPUBLISH_ANNOUNCE_FIFO="${announce_b}" \
     PREPUBLISH_WAIT_FIFO="${wait_b}"
 pid_b=${bg_pid}
@@ -630,6 +696,8 @@ read -r _ <"${holder_ready}"
 # Release both builds into the publication lock at once.
 echo go >"${wait_a}" &
 echo go >"${wait_b}" &
+await_lock_attempt "${lock_a}"
+await_lock_attempt "${lock_b}"
 
 # Both are now past the barrier and blocked on the lock this test holds, so
 # the published directory must still be exactly the previous generation, and
@@ -729,22 +797,15 @@ start_build_bg "${c}" "${c}/build.out" \
 build_pid=${bg_pid}
 read -r _ <"${started}"
 
-# Announce-then-block: once the hook has fired, clean can only be waiting on
-# the activity lock, which the running build holds shared.
-cat >"${c}/prelock-hook" <<HOOK
-#!/usr/bin/env bash
-echo waiting >"${clean_ready}"
-HOOK
-chmod +x "${c}/prelock-hook"
-
-env FLOCK=flock \
+# The wrapper acknowledges a failed nonblocking exclusive acquisition.
+env FLOCK="${stub_bin}/flock" \
+    FLOCK_ACK_FIFO="${clean_ready}" \
     CACHE_DIR="${c}/cache" \
     LOCK_DIR="${c}/cache/locks" \
     DIST_DIR="${c}/out" \
-    CLEAN_PRELOCK_HOOK="${c}/prelock-hook" \
     "${clean_under_test}" >"${c}/clean.out" 2>&1 &
 clean_pid=$!
-read -r _ <"${clean_ready}"
+await_lock_attempt "${clean_ready}"
 
 assert_published_set "${c}" published 'clean must not touch output while a build runs'
 assert_file "$(cached_tarball "${c}")" 'clean must not remove the cache yet'

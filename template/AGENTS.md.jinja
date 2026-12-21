@@ -3,13 +3,16 @@
 ## Repository purpose
 
 This repository packages {{ package_name }} {{ upstream_version }} as an RPM.
-It builds the upstream release tarball inside a podman container, publishes
-the packages atomically to `dist/<target>/`, and exercises the result with
-`tmt` plans running in containers.
+It builds the upstream release tarball inside a podman container, publishes a
+complete package set to `dist/<target>/`, and exercises the result with
+`tmt` plans running in containers. First publication and exchange publication
+are atomic. The fallback can leave the output path briefly absent, but is
+recoverable and never exposes a partial package set.
 
 Read `docs/developers-guide.md` before changing the build or publication
 machinery. It documents the ownership model, the locking, the structured
-diagnostics, and why the fallback publication path is not atomic.
+diagnostics, and the recoverable fallback when an atomic exchange is
+unavailable.
 
 ## Gates
 
@@ -41,7 +44,8 @@ actionlint .github/workflows/*.yml         # only when a workflow changes
 For long runs, capture output with `tee` and review the log before
 committing:
 
-```sh
+```bash
+set -o pipefail
 make test 2>&1 | tee /tmp/test-{{ package_name }}-$(git branch --show-current).out
 ```
 

@@ -64,11 +64,12 @@ lint:
 # Print the upstream tarball's checksum, for pasting into TARBALL_SHA256 in
 # scripts/build-rpm.sh. This is the one target that reaches the network.
 checksum:
-	@tmp=$$(mktemp) && \
-	curl -fsSL -o "$$tmp" '$(UPSTREAM_URL)' && \
-	echo "TARBALL_SHA256 for $(UPSTREAM_TARBALL):" && \
-	sha256sum "$$tmp" | cut -d' ' -f1 && \
-	rm -f "$$tmp"
+	@set -eu; tmp=$$(mktemp); \
+	trap 'rm -f -- "$$tmp"' EXIT; \
+	curl -fsSL -o "$$tmp" '$(UPSTREAM_URL)'; \
+	digest=$$(sha256sum "$$tmp"); \
+	echo "TARBALL_SHA256 for $(UPSTREAM_TARBALL):"; \
+	printf '%s\n' "$${digest%% *}"
 
 # Serialized against builds via .build/locks/activity.lock; keeps that lock
 # directory so a waiting build cannot end up locking an unlinked inode.

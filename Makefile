@@ -5,7 +5,7 @@ MAKEFLAGS += --no-print-directory
 UV := $(shell command -v uvx 2>/dev/null)
 TYPOS_VERSION ?= 1.48.0
 TYPOS := uv tool run typos@$(TYPOS_VERSION)
-PYTEST_DEPS = --with pytest-copier --with pyyaml
+PYTEST_DEPS = --with hypothesis --with pytest-copier --with pyyaml
 MYPY_DEPS = $(PYTEST_DEPS) --with types-PyYAML
 REQUIRE_UVX = @if [ -z "$(strip $(UV))" ]; then echo "uvx is required to run template tests. Install uv from https://docs.astral.sh/uv/getting-started/installation/" >&2; exit 1; fi
 

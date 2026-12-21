@@ -36,13 +36,14 @@ def test_generated_shell_is_clean(tmp_path: Path, copier: CopierFixture) -> None
         str(path.relative_to(project.path)) for path in Path(project.path).rglob("*.sh")
     )
     assert scripts, "no shell scripts were generated"
-    subprocess.run(
+    result = subprocess.run(
         ["shellcheck", "-S", "style", *scripts],
         cwd=project.path,
-        check=True,
+        check=False,
         capture_output=True,
         text=True,
     )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.mark.slow
@@ -53,11 +54,11 @@ def test_generated_tmt_metadata_is_valid(tmp_path: Path, copier: CopierFixture) 
     result = subprocess.run(
         ["tmt", "lint"],
         cwd=project.path,
-        check=True,
+        check=False,
         capture_output=True,
         text=True,
     )
-    assert "fail" not in result.stdout
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.mark.slow
@@ -71,13 +72,14 @@ def test_generated_workflows_are_valid(tmp_path: Path, copier: CopierFixture) ->
         str(path.relative_to(project.path))
         for path in (Path(project.path) / ".github/workflows").glob("*.yml")
     )
-    subprocess.run(
+    result = subprocess.run(
         ["actionlint", *workflows],
         cwd=project.path,
-        check=True,
+        check=False,
         capture_output=True,
         text=True,
     )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.mark.slow
@@ -88,9 +90,10 @@ def test_generated_model_check_is_seeded(tmp_path: Path, copier: CopierFixture) 
     result = subprocess.run(
         [shutil.which("python3") or "python3", "scripts/tests/model_check.py"],
         cwd=project.path,
-        check=True,
+        check=False,
         capture_output=True,
         text=True,
     )
-    assert "model check: seed=" in result.stdout
-    assert "MODEL CHECK OK" in result.stdout
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "model check: seed=" in result.stdout, "model checker must print its seed"
+    assert "MODEL CHECK OK" in result.stdout, "model checker must report success"

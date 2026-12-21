@@ -28,7 +28,8 @@ gates in parallel.
 
 For long runs, capture output and review it before committing:
 
-```sh
+```bash
+set -o pipefail
 make test 2>&1 | tee /tmp/test-agent-template-rpm-$(git branch --show-current).out
 ```
 

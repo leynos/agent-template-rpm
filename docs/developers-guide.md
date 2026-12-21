@@ -40,7 +40,7 @@ publishes the resulting configuration.
 The Makefile targets are `test` (parent pytest suite), `lint` (Ruff),
 `check-fmt` (Ruff format check), `fmt` (Ruff formatting), `typecheck` (mypy),
 `spelling` (dictionary refresh and Markdown check) and `help` (target list).
-`requirements.txt` records the parent pytest, pytest-copier and Syrupy
+`requirements.txt` records the parent pytest, pytest-copier, Hypothesis and Syrupy
 dependencies for local development. The Makefile declares test dependencies
 through `uvx` directly and does not install from this file.
 
@@ -160,3 +160,30 @@ spec or diagnostics. They cover build system, architecture and epoch variants
 and the order and keys of build events. Keep variable identifiers, timings
 and download credentials out of the fixtures. Check the semantic assertions
 alongside any intentional snapshot changes.
+
+## Parent CI and local checks
+
+The `template-tests` job in `.github/workflows/ci.yml` runs on Ubuntu 24.04.
+It sets up uv, installs tmt and actionlint and checks that both and ShellCheck
+are available before running `make test`, `make lint` and `make check-fmt`.
+Run `make typecheck` and `make spelling` locally before committing. The parent
+has no Markdown lint gate. The unused parent configuration was removed.
+The generated `.markdownlint-cli2.jsonc` supplies formatting rules for
+downstream maintainers who run `markdownlint-cli2` manually.
+
+The `slow` pytest marker in `pytest.ini` identifies generated project gates.
+Use `make test` for the whole suite, `PYTEST_ADDOPTS='-m slow' make test`
+for just those gates, or `PYTEST_ADDOPTS='-m "not slow"' make test` to omit
+them during development. The full suite includes Hypothesis checks for
+dictionary merging and rendered TOML.
+
+The spelling generator's `main` accepts a `source` (a local path or HTTPS
+source) and an `offline` flag. The command line uses the shared HTTPS source
+and allows network access by default. The refresh status records the outcome.
+
+| Status | Meaning |
+| --- | --- |
+| `refreshed` | A validated dictionary replaced the cache. |
+| `current` | The existing cache matches the source. |
+| `stale-cache` | A transport failure left a usable cached copy. |
+| `offline-cache` | Offline mode used the cache without contacting the source. |
