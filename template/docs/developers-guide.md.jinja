@@ -71,10 +71,10 @@ the bottom of the script.
 3. `build_in_container` runs `podman run` against the given image, mounting
    the spec and the cached tarball read-only and a fresh per-invocation
    staging directory at `/out`. Inside the container it installs
-   `rpm-build`, resolves `BuildRequires:` with `dnf builddep`, runs
-   `rpmbuild -ba`, and copies the resulting packages into staging. The
-   published `<outdir>` is deliberately never mounted, so nothing outside
-   the script ever observes a half-populated output directory.
+   `rpm-build`, resolves `BuildRequires:` with `dnf builddep`, and uses
+   `rpmbuild` to build both binary and source RPMs. It copies them into
+   staging. The script never mounts the published `<outdir>`, so other
+   processes cannot observe a half-populated output directory.
 4. `validate_staging` refuses to publish an incomplete set: at least one
    binary RPM and one source RPM must be present, and whatever is missing is
    named otherwise. A build that produced only some of its packages leaves

@@ -28,23 +28,22 @@ def test_both_targets_generate_both_plans(
 
 
 @pytest.mark.parametrize(
-    ("answers", "present", "absent"),
+    ("answers", "expected_plan"),
     [
-        ({"target_rocky": False}, FEDORA_PLAN, ROCKY_PLAN),
-        ({"target_fedora": False}, ROCKY_PLAN, FEDORA_PLAN),
+        ({"target_rocky": False}, FEDORA_PLAN),
+        ({"target_fedora": False}, ROCKY_PLAN),
     ],
 )
 def test_disabled_target_generates_no_plan(
     tmp_path: Path,
     copier: CopierFixture,
     answers: dict[str, bool],
-    present: str,
-    absent: str,
+    expected_plan: str,
 ) -> None:
     """A disabled distribution leaves no plan behind."""
     project = render(tmp_path, copier, **answers)
-    assert exists(project, present)
-    assert not exists(project, absent)
+    root = Path(project.path)
+    assert set(root.glob("plans/*.fmf")) == {root / expected_plan}
 
 
 def test_makefile_has_a_target_pair_per_distribution(

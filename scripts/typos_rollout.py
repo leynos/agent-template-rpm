@@ -345,39 +345,37 @@ def _write_remote_cache(
     return RefreshResult("refreshed", targets.cache)
 
 
+def _fetch_dictionary(source: str, targets: _CacheTargets) -> RefreshResult:
+    """Reuse a current dictionary or persist the new HTTPS response."""
+    saved = _read_metadata(targets.metadata)
+    request = _https_request(source, _conditional_headers(saved))
+    with urllib.request.urlopen(  # noqa: S310 - _https_request rejects non-HTTPS URLs.
+        request,
+        timeout=30.0,
+    ) as response:
+        if _valid_cache(targets.cache):
+            if response.status == HTTP_NOT_MODIFIED:
+                return RefreshResult("current", targets.cache)
+            if _remote_is_not_newer(saved, response.headers):
+                return RefreshResult("current", targets.cache)
+        return _write_remote_cache(source, targets, response.read(), response.headers)
+
+
 def _refresh_http(
     source: str,
     cache: pathlib.Path,
     metadata: pathlib.Path,
 ) -> RefreshResult:
     """Refresh a cache from a validated HTTPS source with stale fallback."""
-    saved = _read_metadata(metadata)
-    request = _https_request(source, _conditional_headers(saved))
     try:
-        with urllib.request.urlopen(  # noqa: S310 - _https_request rejects non-HTTPS URLs.
-            request,
-            timeout=30.0,
-        ) as response:
-            if response.status == HTTP_NOT_MODIFIED and _valid_cache(cache):
-                return RefreshResult("current", cache)
-            if _valid_cache(cache) and _remote_is_not_newer(saved, response.headers):
-                return RefreshResult("current", cache)
-            return _write_remote_cache(
-                source,
-                _CacheTargets(cache, metadata),
-                response.read(),
-                response.headers,
-            )
-    except urllib.error.HTTPError as error:
-        if error.code == HTTP_NOT_MODIFIED and _valid_cache(cache):
+        return _fetch_dictionary(source, _CacheTargets(cache, metadata))
+    except OSError as error:
+        # HTTPError and URLError both derive from OSError.
+        if not _valid_cache(cache):
+            raise
+        if isinstance(error, urllib.error.HTTPError) and error.code == HTTP_NOT_MODIFIED:
             return RefreshResult("current", cache)
-        if _valid_cache(cache):
-            return RefreshResult("stale-cache", cache)
-        raise
-    except (OSError, urllib.error.URLError):
-        if _valid_cache(cache):
-            return RefreshResult("stale-cache", cache)
-        raise
+        return RefreshResult("stale-cache", cache)
 
 
 def refresh_base(
