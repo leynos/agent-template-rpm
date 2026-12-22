@@ -26,8 +26,8 @@ def _remote_is_not_newer(
 ) -> bool:
     """Return whether HTTP validators prove the response is not newer."""
     etag = headers.get("ETag")
-    if etag is not None and etag == saved.get("etag"):
-        return True
+    if etag is not None and saved.get("etag") is not None:
+        return etag == saved["etag"]
     modified = headers.get("Last-Modified")
     saved_modified = saved.get("last_modified")
     if not isinstance(modified, str) or not isinstance(saved_modified, str):
@@ -64,17 +64,42 @@ def _https_request(
 
 
 class DictionaryResponse(typ.Protocol):
-    """HTTP response fields consumed by dictionary refresh."""
+    """HTTP response fields consumed by dictionary refresh.
+
+    Attributes
+    ----------
+    status : int
+        HTTP response code.
+    headers : Mapping[str, str]
+        Response headers including freshness validators.
+    """
 
     status: int
 
     @property
     def headers(self) -> cabc.Mapping[str, str]:
-        """HTTP freshness validators."""
+        """HTTP freshness validators.
+
+        Returns
+        -------
+        Mapping[str, str]
+            Headers supplied by the transport.
+        """
         ...
 
     def read(self) -> bytes:
-        """Read the dictionary payload."""
+        """Read the dictionary payload.
+
+        Returns
+        -------
+        bytes
+            Unparsed dictionary content.
+
+        Raises
+        ------
+        OSError, HTTPException
+            Reading the response fails.
+        """
         ...
 
 
@@ -122,7 +147,15 @@ def fetch_https(
 
 @dataclasses.dataclass(frozen=True)
 class HttpSource:
-    """An explicit HTTPS source with its transport dependency."""
+    """An explicit HTTPS source with its transport dependency.
+
+    Attributes
+    ----------
+    url : str
+        HTTPS location of the shared dictionary.
+    fetch : Fetch
+        Transport used to open conditional requests.
+    """
 
     url: str
     fetch: Fetch = fetch_https
@@ -130,7 +163,15 @@ class HttpSource:
 
 @dataclasses.dataclass(frozen=True)
 class RemoteContent:
-    """New dictionary bytes, or no bytes when validators show no change."""
+    """New dictionary bytes, or no bytes when validators show no change.
+
+    Attributes
+    ----------
+    content : bytes or None
+        New payload, or None for unchanged content.
+    headers : Mapping[str, str]
+        Validators from the response.
+    """
 
     content: bytes | None
     headers: cabc.Mapping[str, str]
@@ -177,7 +218,15 @@ def _fetch_dictionary(
 
 @dataclasses.dataclass(frozen=True)
 class TransportFailure:
-    """Preserve the original exception when a cache cannot cover the failure."""
+    """Preserve the original exception when a cache cannot cover the failure.
+
+    Attributes
+    ----------
+    error : OSError
+        Original transport error for propagation without a cache.
+    unchanged : bool
+        Whether the server returned HTTP 304.
+    """
 
     error: OSError
     unchanged: bool
@@ -191,6 +240,25 @@ def fetch_dictionary(
     A 304 exception means the saved content is current. Without usable
     content the caller must propagate the original error in either case.
     Invalid source schemes continue to raise ValueError.
+
+    Parameters
+    ----------
+    source : str
+        HTTPS dictionary URL.
+    saved : Mapping[str, object]
+        Validators for this source and cache.
+    fetch : Fetch
+        Transport for conditional requests.
+
+    Returns
+    -------
+    RemoteContent or TransportFailure
+        New bytes, an unchanged response or a transport failure.
+
+    Raises
+    ------
+    ValueError
+        The source is not an HTTPS URL.
     """
     try:
         return _fetch_dictionary(source, saved, fetch)
@@ -203,5 +271,15 @@ def fetch_dictionary(
 
 
 def missing_content_error() -> OSError:
-    """Return the transport error for an unchanged response without cached data."""
+    """Return the transport error for an unchanged response without cached data.
+
+    Returns
+    -------
+    OSError
+        An unraised URL error for the caller to propagate.
+
+    Notes
+    -----
+    This factory takes no arguments and does not raise the returned error.
+    """
     return urllib.error.URLError("unchanged response without a usable cache")

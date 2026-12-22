@@ -29,6 +29,8 @@ make unit
 # Set TARBALL_SHA256 in scripts/build-rpm.sh using the value from make checksum
 make checksum
 
+# First edit the spec. Fill in %files and BuildRequires.
+# For custom builds, replace the %build and %install placeholders too.
 # Build the RPMs after setting the checksum
 make rpms
 

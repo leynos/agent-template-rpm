@@ -8,6 +8,7 @@ as well as the generator's read-only loading and pure rendering interfaces.
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import http.client
 import io
 import json
@@ -15,12 +16,14 @@ import urllib.request
 from dataclasses import dataclass, field
 from email.message import Message
 from pathlib import Path
+from unittest.mock import Mock
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
 import pytest
 
 from scripts import generate_typos_config as generator
+from scripts import typos_refresh, typos_store
 from scripts import typos_rollout as rollout
 from scripts.typos_store import read_metadata
 
@@ -388,3 +391,93 @@ def test_metadata_rejects_malformed_validators(tmp_path: Path) -> None:
     assert read_metadata(path) == {"source": URL, "etag": "revision-1"}, (
         "Only typed freshness validators should cross the storage boundary"
     )
+
+
+def test_changed_etag_overrides_matching_date(tmp_path: Path) -> None:
+    """A changed entity tag requires consuming the response body."""
+    cache = tmp_path / "cache"
+    cache.write_bytes(b"schema = 1")
+    metadata = tmp_path / "metadata"
+    date = "Mon, 05 Jan 2026 00:00:00 GMT"
+    metadata.write_text(
+        json.dumps({"source": URL, "etag": "old", "last_modified": date})
+    )
+
+    def fetch(
+        request: Request,
+    ) -> contextlib.AbstractContextManager[rollout.DictionaryResponse]:
+        assert request.get_header("If-none-match") == "old", (
+            "Missing original validator"
+        )
+        return contextlib.nullcontext(
+            Response(headers={"ETag": "new", "Last-Modified": date})
+        )
+
+    result = rollout.refresh_base(
+        rollout.HttpSource(URL, fetch), cache, metadata=metadata
+    )
+    assert result.status == "refreshed", "A changed ETag was ignored"
+    assert cache.read_bytes() == PAYLOAD, "A matching date hid new bytes"
+
+
+def test_refresh_holds_lock_through_final_load(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A second writer cannot acquire the cache while results are being read."""
+    cache = tmp_path / "cache"
+    lock = tmp_path / "cache.lock"
+    original = typos_refresh.load_dictionary
+    observed = []
+
+    def load(path: Path) -> rollout.Dictionary:
+        with lock.open("a") as other, pytest.raises(BlockingIOError):
+            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        observed.append(path)
+        return original(path)
+
+    monkeypatch.setattr(typos_refresh, "load_dictionary", load)
+    rollout.refresh_base(
+        rollout.HttpSource(URL, successful_fetch), cache, metadata=tmp_path / "meta"
+    )
+    assert observed == [cache], "The final dictionary load escaped the lock probe"
+    with lock.open("a") as other:
+        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+@pytest.mark.parametrize("remote", [True, False])
+def test_failed_metadata_write_invalidates_previous_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, remote: bool
+) -> None:
+    """A failed sidecar write cannot pair old validators with new bytes."""
+    cache = tmp_path / "cache"
+    metadata = tmp_path / "metadata"
+    metadata.write_text(json.dumps({"source": "old", "etag": "old"}))
+    local = tmp_path / "source"
+    local.write_bytes(PAYLOAD)
+
+    def fail(*args: object) -> None:
+        raise OSError("metadata write failed")
+
+    monkeypatch.setattr(typos_refresh, "write_metadata", fail)
+    source = rollout.HttpSource(URL, successful_fetch) if remote else local
+    with pytest.raises(OSError, match="metadata write failed"):
+        rollout.refresh_base(source, cache, metadata=metadata)
+    assert cache.read_bytes() == PAYLOAD, "The fixture did not replace the cache"
+    assert not metadata.exists(), "Stale validators survived replacement"
+
+
+def test_failed_temporary_write_cleans_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Failure while writing must preserve the original and remove scratch."""
+    destination = tmp_path / "destination"
+    destination.write_bytes(b"old")
+    stream = typos_store.tempfile.NamedTemporaryFile(dir=tmp_path, delete=False)
+    monkeypatch.setattr(stream, "write", Mock(side_effect=OSError("write failed")))
+    monkeypatch.setattr(
+        typos_store.tempfile, "NamedTemporaryFile", Mock(return_value=stream)
+    )
+    with pytest.raises(OSError, match="write failed"):
+        typos_store.atomic_write(destination, b"new")
+    assert destination.read_bytes() == b"old", "A failed write replaced the destination"
+    assert list(tmp_path.iterdir()) == [destination], "Temporary file leaked"

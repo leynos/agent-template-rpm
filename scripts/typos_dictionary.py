@@ -23,7 +23,21 @@ SUFFIX_PAIRS = (
 
 @dataclasses.dataclass(frozen=True)
 class Dictionary:
-    """Curated words, corrections and exclusions for spelling checks."""
+    """Curated words, corrections and exclusions for spelling checks.
+
+    Attributes
+    ----------
+    stems : tuple[str, ...]
+        Roots expanded with Oxford suffixes.
+    accepted : tuple[str, ...]
+        Words to retain unchanged.
+    corrections : tuple[tuple[str, str], ...]
+        Explicit source and replacement pairs.
+    ignore_patterns : tuple[str, ...]
+        Text patterns excluded from spelling checks.
+    excluded_files : tuple[str, ...]
+        Paths excluded from spelling checks.
+    """
 
     stems: tuple[str, ...] = ()
     accepted: tuple[str, ...] = ()
@@ -95,6 +109,7 @@ def generate_word_mappings(dictionary: Dictionary) -> dict[str, str]:
     mappings = {word: word for word in dictionary.accepted}
 
     def add(word: str, correction: str) -> None:
+        """Reject contradictory corrections for the same spelling."""
         existing = mappings.get(word)
         if existing is not None and existing != correction:
             message = (

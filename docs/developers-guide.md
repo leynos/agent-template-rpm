@@ -44,6 +44,10 @@ the generator and tests.
 - `typos_refresh.py` owns `refresh_base`, local and remote freshness checks
   and offline fallback.
 
+Refreshes take an exclusive lock on a stable `.lock` sibling from metadata
+lookup through the final dictionary read. They invalidate old validators
+before replacing the cache. A changed ETag overrides a matching date.
+
 The
 untracked `.typos-oxendict-base.toml` file stores the shared dictionary, and
 `.typos-oxendict-base.json` stores its source and HTTP freshness metadata. A

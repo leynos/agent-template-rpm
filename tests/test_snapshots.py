@@ -10,7 +10,6 @@ elapsed times from the comparison.
 from __future__ import annotations
 
 import hashlib
-import os
 import shlex
 import subprocess
 from pathlib import Path
@@ -78,8 +77,8 @@ def test_build_event_snapshot(tmp_path: Path, copier: CopierFixture) -> None:
     result = subprocess.run(
         ["bash", "scripts/build-rpm.sh", "fixture-image", "dist/fixture"],
         cwd=root,
-        env=os.environ
-        | {
+        env={
+            "PATH": "/usr/bin:/bin",
             "CURL": str(curl),
             "PODMAN": str(podman),
             "FIXTURE": str(fixture),

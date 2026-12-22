@@ -44,15 +44,17 @@ def load_dictionary(path: pathlib.Path) -> Dictionary:
 def atomic_write(path: pathlib.Path, content: bytes) -> None:
     """Write *content* beside *path* and atomically replace the destination."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(
-        delete=False, dir=path.parent, prefix=f".{path.name}."
-    ) as stream:
-        stream.write(content)
-        temporary = pathlib.Path(stream.name)
+    temporary = None
     try:
+        with tempfile.NamedTemporaryFile(
+            delete=False, dir=path.parent, prefix=f".{path.name}."
+        ) as stream:
+            temporary = pathlib.Path(stream.name)
+            stream.write(content)
         temporary.replace(path)
     finally:
-        temporary.unlink(missing_ok=True)
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def write_config(path: pathlib.Path, dictionary: Dictionary) -> None:

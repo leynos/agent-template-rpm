@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import collections.abc as cabc
 import dataclasses
+import fcntl
 import pathlib
 import typing as typ
 
@@ -87,6 +88,7 @@ def _refresh_local(
         return _RefreshStatus("current", cache)
     content = source.read_bytes()
     dictionary_from_text(content.decode())
+    metadata.unlink(missing_ok=True)
     atomic_write(cache, content)
     write_metadata(
         metadata,
@@ -103,6 +105,7 @@ def _write_remote_cache(
 ) -> _RefreshStatus:
     """Validate and atomically persist an HTTP dictionary response."""
     dictionary_from_text(content.decode())
+    targets.metadata.unlink(missing_ok=True)
     atomic_write(targets.cache, content)
     write_metadata(
         targets.metadata,
@@ -237,5 +240,9 @@ def refresh_base(
     ValueError, TypeError
         The dictionary or source scheme is invalid.
     """
-    result = _refresh_source(source, cache, metadata=metadata, offline=offline)
-    return RefreshResult(result.status, cache, load_dictionary(cache))
+    # Lock a stable sibling because replacing the cache changes its inode.
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    with cache.with_name(cache.name + ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        result = _refresh_source(source, cache, metadata=metadata, offline=offline)
+        return RefreshResult(result.status, cache, load_dictionary(cache))

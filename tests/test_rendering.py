@@ -185,13 +185,14 @@ class TestArchitecture:
             "An architecture-specific package leaves BuildArch unset."
         )
 
+    @pytest.mark.parametrize(("noarch", "arch"), [(True, "noarch"), (False, "x86_64")])
     def test_noarch_reaches_the_test_fixtures(
-        self, tmp_path: Path, copier: CopierFixture
+        self, tmp_path: Path, copier: CopierFixture, noarch: bool, arch: str
     ) -> None:
         """The host-side stubs name fixture RPMs for the right architecture."""
-        project = render(tmp_path, copier, is_noarch=True)
+        project = render(tmp_path, copier, is_noarch=noarch)
         suite = read(project, "scripts/tests/test-build-rpm.sh")
-        assert "widget-tools-3.2.1-1.stub.noarch.rpm" in suite, (
+        assert f"widget-tools-3.2.1-1.stub.{arch}.rpm" in suite, (
             "The host-side stubs name fixture RPMs for the right architecture."
         )
 

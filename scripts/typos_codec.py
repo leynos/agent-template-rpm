@@ -47,7 +47,25 @@ def _corrections(words: cabc.Mapping[str, object]) -> tuple[tuple[str, str], ...
 
 
 def dictionary_from_text(text: str) -> Dictionary:
-    """Parse and validate shared dictionary text."""
+    """Parse and validate shared dictionary text.
+
+    Parameters
+    ----------
+    text : str
+        Shared dictionary in TOML format.
+
+    Returns
+    -------
+    Dictionary
+        Validated vocabulary and exclusions.
+
+    Raises
+    ------
+    ValueError
+        Invalid TOML or unsupported schema.
+    TypeError
+        A table or entry has the wrong type.
+    """
     document = tomllib.loads(text)
     schema = document.get("schema")
     if schema != SCHEMA_VERSION:

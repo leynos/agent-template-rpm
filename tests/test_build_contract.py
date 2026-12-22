@@ -71,8 +71,9 @@ def _check_download(root: Path, version: str, archive: str, url: str) -> None:
     curl = root / "curl-probe"
     curl.write_text("""#!/bin/bash
 set -eu
-[[ $2 == -o ]]
-printf '%s\\n' "$3" "$4" > download
+[[ $* == *"--connect-timeout 15 --max-time 300 --retry 2"* ]]
+while [[ $1 != -o ]]; do shift; done
+printf '%s\\n' "$2" "$3" > download
 exit 22
 """)
     curl.chmod(0o755)
@@ -265,7 +266,7 @@ bash -c "$command"
     )
     podman.chmod(0o755)
     for name, body in {
-        "curl": 'printf fixture > "$3"',
+        "curl": 'while [[ $1 != -o ]]; do shift; done; printf fixture > "$2"',
         "dnf": "exit 0",
         "rpmbuild": (
             "mkdir -p work/rpmbuild/{RPMS,SRPMS}\n"
@@ -332,7 +333,9 @@ def test_source_name_matches_cache_for_tag_archive(
         Path(project.path), "3.2.1", local, "https://example.org/archive/v3.2.1.tar.gz"
     )
     curl = tmp_path / "curl"
-    curl.write_text('#!/bin/bash\nset -eu\nprintf "%s" "$4" > "$3"\n')
+    curl.write_text(
+        '#!/bin/bash\nset -eu\nwhile [[ $1 != -o ]]; do shift; done; printf "%s" "$3" > "$2"\n'
+    )
     curl.chmod(0o755)
     command = subprocess.run(
         ["make", "checksum"],

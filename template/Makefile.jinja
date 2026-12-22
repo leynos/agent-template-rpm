@@ -67,7 +67,7 @@ lint:
 checksum:
 	@set -eu; tmp=$$(mktemp); \
 	trap 'rm -f -- "$$tmp"' EXIT; \
-	curl -fsSL -o "$$tmp" '$(UPSTREAM_URL)'; \
+	curl -fsSL --connect-timeout 15 --max-time 300 --retry 2 -o "$$tmp" '$(UPSTREAM_URL)'; \
 	digest=$$(sha256sum "$$tmp"); \
 	echo "TARBALL_SHA256 for $(UPSTREAM_TARBALL):"; \
 	printf '%s\n' "$${digest%% *}"

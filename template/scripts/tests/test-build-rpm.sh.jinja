@@ -149,10 +149,10 @@ if [[ -n ${PODMAN_STUB_PARTIAL_BEFORE_WAIT:-} ]]; then
 fi
 
 if [[ -n ${PODMAN_STUB_STARTED_FIFO:-} ]]; then
-    echo started >"${PODMAN_STUB_STARTED_FIFO}"
+    timeout --foreground 10 bash -c 'echo started >"$1"' bash "${PODMAN_STUB_STARTED_FIFO}"
 fi
 if [[ -n ${PODMAN_STUB_WAIT_FIFO:-} ]]; then
-    read -r _ <"${PODMAN_STUB_WAIT_FIFO}"
+    read -r -t 30 _ <>"${PODMAN_STUB_WAIT_FIFO}"
 fi
 
 if [[ -n ${PODMAN_STUB_EXPECT_SHA:-} ]]; then
@@ -203,27 +203,36 @@ cat >"${stub_bin}/flock" <<'STUB'
 set -euo pipefail
 # Hold validated builds just before the publication lock.
 if [[ $1 == -x && -n ${PREPUBLISH_ANNOUNCE_FIFO:-} ]]; then
-    echo staged >"${PREPUBLISH_ANNOUNCE_FIFO}"
-    read -r _ <"${PREPUBLISH_WAIT_FIFO}"
+    timeout --foreground 10 bash -c 'echo staged >"$1"' bash "${PREPUBLISH_ANNOUNCE_FIFO}"
+    read -r -t 30 _ <>"${PREPUBLISH_WAIT_FIFO}"
 fi
 if [[ $1 == -x && -n ${FLOCK_ACK_FIFO:-} ]]; then
     if flock -n "$@"; then
         exit 0
     fi
-    echo blocked >"${FLOCK_ACK_FIFO}"
+    timeout --foreground 10 bash -c 'echo blocked >"$1"' bash "${FLOCK_ACK_FIFO}"
 fi
 exec flock "$@"
 STUB
 chmod +x "${stub_bin}/flock"
 
-await_lock_attempt() {
+await_fifo() {
     local fifo=$1 fd
     exec {fd}<>"${fifo}"
     if ! read -r -t 10 -u "${fd}" _; then
-        fail "lock acquisition was not attempted: ${fifo}"
+        fail "timed out waiting for ${fifo}"
+        find "${c}" -maxdepth 1 -name '*.out' -exec tail -n 20 {} + >&2
         exit 1
     fi
     exec {fd}>&-
+}
+
+# A write-only FIFO open must wait for the real reader. Bound the open too.
+release_fifo() {
+    timeout --foreground 10 tee "$1" >/dev/null <<<go || {
+        fail "timed out releasing $1"
+        exit 1
+    }
 }
 
 # First value of <key> on the first build_event record for <event>.
@@ -524,13 +533,13 @@ start_build_bg "${c}" "${c}/a.out" \
     PODMAN_STUB_EXPECT_SHA="${fixture_sha256}" \
     PODMAN_STUB_STARTED_FIFO="${started}" PODMAN_STUB_WAIT_FIFO="${waiting}"
 pin_pid=${bg_pid}
-read -r _ <"${started}"
+await_fifo "${started}"
 printf 'another upstream release' >"${c}/other-fixture"
 other_sha=$(sha256sum "${c}/other-fixture" | cut -d' ' -f1)
 rc=$(run_build "${c}" CURL_STUB_FIXTURE="${c}/other-fixture" \
     TARBALL_SHA256="${other_sha}" PODMAN_STUB_EXPECT_SHA="${other_sha}")
 assert_eq 0 "${rc}" 'second digest build'
-echo go >"${waiting}"
+release_fifo "${waiting}"
 wait "${pin_pid}" || fail "first digest was replaced: $(cat "${c}/a.out")"
 assert_file "$(cached_tarball "${c}")" 'first digest retained'
 assert_file "${c}/cache/${TARBALL}.${other_sha}" 'second digest retained'
@@ -578,7 +587,7 @@ has_event "${c}/output" cache_hit || fail 'no cache_hit record on a warm cache'
 assert_eq "${default_publish_mode}" "$(log_field "${c}/output" published mode)" \
     'second publication mode'
 if [[ ${default_publish_mode} == fallback ]]; then
-    assert_eq exchange_unsupported \
+    assert_eq exchange_failed \
         "$(log_field "${c}/output" published fallback_reason)" \
         'fallback reason on a host without RENAME_EXCHANGE'
 fi
@@ -625,12 +634,12 @@ publication_case() {
         PODMAN_STUB_WAIT_FIFO="${waiting}"
     local pid=${bg_pid}
 
-    read -r _ <"${started}"
+    await_fifo "${started}"
     # The second build is now blocked with a half-written staging directory.
     assert_published_set "${c}" previous \
         "while a second build is mid-flight (${exchange})"
 
-    echo go >"${waiting}"
+    release_fifo "${waiting}"
     wait "${pid}" || fail "second build failed (${exchange}): $(cat "${c}/second.out")"
     assert_published_set "${c}" next "after the second build published (${exchange})"
     assert_eq '' "$(stray_staging "${c}")" "staging left behind (${exchange})"
@@ -678,8 +687,8 @@ start_build_bg "${c}" "${c}/b.out" \
     PREPUBLISH_WAIT_FIFO="${wait_b}"
 pid_b=${bg_pid}
 
-read -r _ <"${announce_a}"
-read -r _ <"${announce_b}"
+await_fifo "${announce_a}"
+await_fifo "${announce_b}"
 
 # Both builds now hold the activity lock with a complete, validated set
 # staged and unpublished.
@@ -695,15 +704,19 @@ holder_ready="${c}/holder-ready.fifo"
 holder_release="${c}/holder-release.fifo"
 mkfifo "${holder_ready}" "${holder_release}"
 flock -x "${c}/cache/locks/publish-out.lock" \
-    -c "echo held >'${holder_ready}'; read -r _ <'${holder_release}'" &
+    timeout --foreground 30 bash -s -- "${holder_ready}" "${holder_release}" <<'HOLDER' &
+set -eu
+echo held >"$1"
+read -r _ <"$2"
+HOLDER
 holder_pid=$!
-read -r _ <"${holder_ready}"
+await_fifo "${holder_ready}"
 
 # Release both builds into the publication lock at once.
-echo go >"${wait_a}" &
-echo go >"${wait_b}" &
-await_lock_attempt "${lock_a}"
-await_lock_attempt "${lock_b}"
+release_fifo "${wait_a}"
+release_fifo "${wait_b}"
+await_fifo "${lock_a}"
+await_fifo "${lock_b}"
 
 # Both are now past the barrier and blocked on the lock this test holds, so
 # the published directory must still be exactly the previous generation, and
@@ -712,7 +725,7 @@ assert_published_set "${c}" previous 'while the publication lock is held'
 kill -0 "${pid_a}" 2>/dev/null || fail 'build A exited without the publication lock'
 kill -0 "${pid_b}" 2>/dev/null || fail 'build B exited without the publication lock'
 
-echo go >"${holder_release}"
+release_fifo "${holder_release}"
 wait "${holder_pid}"
 wait "${pid_a}" || fail "build A failed: $(cat "${c}/a.out")"
 wait "${pid_b}" || fail "build B failed: $(cat "${c}/b.out")"
@@ -801,7 +814,7 @@ start_build_bg "${c}" "${c}/build.out" \
     PODMAN_STUB_STARTED_FIFO="${started}" \
     PODMAN_STUB_WAIT_FIFO="${waiting}"
 build_pid=${bg_pid}
-read -r _ <"${started}"
+await_fifo "${started}"
 
 # The wrapper acknowledges a failed nonblocking exclusive acquisition.
 env FLOCK="${stub_bin}/flock" \
@@ -811,12 +824,12 @@ env FLOCK="${stub_bin}/flock" \
     DIST_DIR="${c}/out" \
     "${clean_under_test}" >"${c}/clean.out" 2>&1 &
 clean_pid=$!
-await_lock_attempt "${clean_ready}"
+await_fifo "${clean_ready}"
 
 assert_published_set "${c}" published 'clean must not touch output while a build runs'
 assert_file "$(cached_tarball "${c}")" 'clean must not remove the cache yet'
 
-echo go >"${waiting}"
+release_fifo "${waiting}"
 wait "${build_pid}" || fail "build failed: $(cat "${c}/build.out")"
 wait "${clean_pid}" || fail "clean failed: $(cat "${c}/clean.out")"
 
@@ -855,7 +868,7 @@ start_build_bg "${c}" "${c}/cancelled.out" \
     PODMAN_STUB_STARTED_FIFO="${started}" \
     PODMAN_STUB_WAIT_FIFO="${waiting}"
 build_pid=${bg_pid}
-read -r _ <"${started}"
+await_fifo "${started}"
 # setsid gave the build its own process group, so this reaches the stub too.
 kill -TERM -"${build_pid}"
 wait "${build_pid}" 2>/dev/null || true

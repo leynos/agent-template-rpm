@@ -19,9 +19,10 @@
 # If the fallback's promotion fails, the previous output is rolled back into
 # place and the build exits non-zero. If the rollback itself fails, the build
 # still exits non-zero and the previous complete output is left at
-# <staging>.previous, which cleanup deliberately does not remove.
+# <staging>.previous, which per-build cleanup preserves.
+# Recover it before make clean removes dist/ unless staged outside dist/.
 publish_staging() {
-    local published_fd publication_mode publication_error fallback_reason
+    local published_fd publication_mode publication_error fallback_reason exchange_error
     mkdir -p "${LOCK_DIR}" "$(dirname "${outdir_path}")"
     exec {published_fd}>"${LOCK_DIR}/publish-${target_name}.lock"
     "${FLOCK}" -x "${published_fd}"
@@ -51,7 +52,7 @@ replace_output() {
     fi
 
     if [[ ${PUBLISH_EXCHANGE} != never ]] &&
-        mv -T --exchange "${staging_dir}" "${outdir_path}" 2>/dev/null; then
+        exchange_error=$(mv -T --exchange "${staging_dir}" "${outdir_path}" 2>&1); then
         # staging_dir now holds the superseded set; cleanup drops it.
         publication_mode=exchange
         return
@@ -60,7 +61,8 @@ replace_output() {
     if [[ ${PUBLISH_EXCHANGE} == never ]]; then
         fallback_reason=exchange_disabled
     else
-        fallback_reason=exchange_unsupported
+        fallback_reason=exchange_failed
+        log_event exchange_failed "detail=${exchange_error}"
     fi
 
     previous="${staging_dir}.previous"

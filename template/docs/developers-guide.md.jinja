@@ -113,7 +113,10 @@ If the fallback's promotion move fails, the previous output is rolled back
 into place and the build exits non-zero. If the rollback itself also fails,
 the build still exits non-zero, `<outdir>` is left absent, and the previous
 complete output is preserved at `<staging>.previous`, which `cleanup`
-deliberately never removes; the failure message names that path. A
+leaves intact when the build exits. The failure message names that path.
+Recover the copy before running `make clean`, which removes everything
+under `dist/`, including the default staging area. A `STAGING_ROOT` outside
+`dist/` is unaffected. A
 `PUBLISH_MV` seam covers exactly those two moves and nothing else.
 
 ### Ownership

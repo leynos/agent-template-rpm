@@ -41,7 +41,7 @@ fetch_tarball() {
     log_event download_start "tarball=${tarball}"
     download_tmp=$(mktemp "${cache_dir}/${tarball}.XXXXXX")
     local curl_stderr
-    if ! curl_stderr=$("${CURL}" -fsSL -o "${download_tmp}" "${tarball_url}" 2>&1 >/dev/null); then
+    if ! curl_stderr=$("${CURL}" -fsSL --connect-timeout 15 --max-time 300 --retry 2 -o "${download_tmp}" "${tarball_url}" 2>&1 >/dev/null); then
         die "download of ${tarball} failed: $(redact_secrets <<<"${curl_stderr}" | tr '\n' ' ')"
     fi
     if ! checksum_matches "${download_tmp}"; then

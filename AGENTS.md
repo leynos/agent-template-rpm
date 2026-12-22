@@ -30,7 +30,9 @@ For long runs, capture output and review it before committing:
 
 ```bash
 set -o pipefail
-make test 2>&1 | tee /tmp/test-agent-template-rpm-$(git branch --show-current).out
+log=$(mktemp /tmp/rpm-test.XXXXXXXX) || exit 1
+printf 'Test log: %s\n' "$log"
+make test 2>&1 | tee "$log"
 ```
 
 ## Template conventions

@@ -80,7 +80,15 @@ def render_config(dictionary: rollout.Dictionary) -> str:
 
 @dataclasses.dataclass(frozen=True)
 class GenerationResult:
-    """The refresh outcome and the configuration destination written by main."""
+    """The refresh outcome and the configuration destination written by main.
+
+    Attributes
+    ----------
+    refresh : RefreshResult
+        Validated dictionary and refresh outcome.
+    output : Path
+        Destination of the generated spelling configuration.
+    """
 
     refresh: rollout.RefreshResult
     output: Path
