@@ -52,8 +52,10 @@ The
 untracked `.typos-oxendict-base.toml` file stores the shared dictionary, and
 `.typos-oxendict-base.json` stores its source and HTTP freshness metadata. A
 matching local source or matching HTTP validators avoid replacing the cache.
-`refresh_base` accepts a local `Path` or an HTTPS source. A valid cached base
-remains available on transport failure. Filesystem errors propagate to the
+`refresh_base` accepts a local `Path` or an HTTPS source. Offline mode, unchanged responses
+and transport failures can reuse a valid cache only when its metadata
+identifies the requested source. Missing or mismatched metadata prevents
+reuse. Filesystem errors propagate to the
 caller. `load_dictionary` and `merge_dictionaries` prepare the input for
 `generate_word_mappings` and `render_typos_config`. Only `write_config`
 publishes the resulting configuration.

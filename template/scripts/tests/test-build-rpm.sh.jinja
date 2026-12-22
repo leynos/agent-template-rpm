@@ -216,23 +216,24 @@ exec flock "$@"
 STUB
 chmod +x "${stub_bin}/flock"
 
+fifo_failure() {
+    fail "timed out at FIFO $1"
+    find "${c}" -maxdepth 1 -name '*.out' -exec tail -n 20 {} + >&2
+    exit 1
+}
+
 await_fifo() {
     local fifo=$1 fd
     exec {fd}<>"${fifo}"
     if ! read -r -t 10 -u "${fd}" _; then
-        fail "timed out waiting for ${fifo}"
-        find "${c}" -maxdepth 1 -name '*.out' -exec tail -n 20 {} + >&2
-        exit 1
+        fifo_failure "${fifo}"
     fi
     exec {fd}>&-
 }
 
 # A write-only FIFO open must wait for the real reader. Bound the open too.
 release_fifo() {
-    timeout --foreground 10 tee "$1" >/dev/null <<<go || {
-        fail "timed out releasing $1"
-        exit 1
-    }
+    timeout --foreground 10 tee "$1" >/dev/null <<<go || fifo_failure "$1"
 }
 
 # First value of <key> on the first build_event record for <event>.

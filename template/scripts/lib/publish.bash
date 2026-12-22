@@ -20,7 +20,8 @@
 # place and the build exits non-zero. If the rollback itself fails, the build
 # still exits non-zero and the previous complete output is left at
 # <staging>.previous, which per-build cleanup preserves.
-# Recover it before make clean removes dist/ unless staged outside dist/.
+# Recover it before make clean removes dist/ and cache contents (except
+# the lock directory). Only staging outside both trees is safe from both.
 publish_staging() {
     local published_fd publication_mode publication_error fallback_reason exchange_error
     mkdir -p "${LOCK_DIR}" "$(dirname "${outdir_path}")"

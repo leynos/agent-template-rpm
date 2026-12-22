@@ -51,3 +51,46 @@ def test_diagnostic_fields_preserve_spaces_and_quotes(
     ), result.stdout
     failure = next(event for event in events if event["event"] == "build_failed")
     assert 'failure with "quotes" and spaces' in failure["detail"], result.stdout
+
+
+def test_release_timeout_reports_the_failed_build(
+    tmp_path: Path, copier: CopierFixture
+) -> None:
+    """A stub exiting after announcement leaves no peer for release."""
+    root = Path(render(tmp_path, copier).path)
+    suite = root / "scripts/tests/test-build-rpm.sh"
+    marker = "if [[ -n ${PODMAN_STUB_WAIT_FIFO:-} ]]; then"
+    assert marker in suite.read_text(), "Missing container wait fixture"
+    suite.write_text(
+        suite.read_text().replace(
+            marker, marker + "\n    echo early-container-exit >&2\n    exit 42"
+        )
+    )
+    result = subprocess.run(
+        ["bash", str(suite)],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode != 0, "A missing release reader must fail the harness"
+    assert "wait.fifo" in result.stderr, result.stderr
+    assert "early-container-exit" in result.stderr, result.stderr
+
+
+def test_clean_recovery_boundaries(tmp_path: Path, copier: CopierFixture) -> None:
+    """Recovery copies survive outside both cleaned trees and inside locks."""
+    root = Path(render(tmp_path, copier).path)
+    for folder in ("dist", ".build/staging", ".build/locks", "external"):
+        (root / folder / "set.previous").mkdir(parents=True)
+    subprocess.run(
+        ["bash", "scripts/clean.sh"],
+        cwd=root,
+        env={"PATH": "/usr/bin:/bin"},
+        check=True,
+    )
+    remaining = {str(path.relative_to(root)) for path in root.rglob("set.previous")}
+    assert remaining == {".build/locks/set.previous", "external/set.previous"}, (
+        remaining
+    )

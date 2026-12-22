@@ -239,6 +239,7 @@ def test_truncated_response_retains_cache(tmp_path: Path, error: Exception) -> N
 
     cache = tmp_path / "cache"
     cache.write_bytes(PAYLOAD)
+    (tmp_path / "metadata").write_text(json.dumps({"source": URL}))
     result = rollout.refresh_base(
         rollout.HttpSource(URL, fetch), cache, metadata=tmp_path / "metadata"
     )
@@ -481,3 +482,33 @@ def test_failed_temporary_write_cleans_up(
         typos_store.atomic_write(destination, b"new")
     assert destination.read_bytes() == b"old", "A failed write replaced the destination"
     assert list(tmp_path.iterdir()) == [destination], "Temporary file leaked"
+
+
+@pytest.mark.parametrize("saved", [None, "https://example.org/other"])
+@pytest.mark.parametrize("mode", ["offline", "failure", "unchanged"])
+def test_cache_requires_source_identity(
+    tmp_path: Path, saved: str | None, mode: str
+) -> None:
+    """Neither missing nor mismatched metadata authorizes cached bytes."""
+    cache = tmp_path / "cache"
+    cache.write_bytes(PAYLOAD)
+    metadata = tmp_path / "metadata"
+    if saved:
+        metadata.write_text(json.dumps({"source": saved}))
+
+    def fetch(
+        request: Request,
+    ) -> contextlib.AbstractContextManager[rollout.DictionaryResponse]:
+        assert mode != "offline", "Offline mode contacted the server"
+        if mode == "unchanged":
+            return contextlib.nullcontext(Response(status=304))
+        return unavailable_fetch(request)
+
+    with pytest.raises(FileNotFoundError if mode == "offline" else URLError):
+        rollout.refresh_base(
+            rollout.HttpSource(URL, fetch),
+            cache,
+            metadata=metadata,
+            offline=mode == "offline",
+        )
+    assert cache.read_bytes() == PAYLOAD, "A rejected fallback replaced the cache"

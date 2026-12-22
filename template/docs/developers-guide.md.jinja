@@ -115,8 +115,9 @@ the build still exits non-zero, `<outdir>` is left absent, and the previous
 complete output is preserved at `<staging>.previous`, which `cleanup`
 leaves intact when the build exits. The failure message names that path.
 Recover the copy before running `make clean`, which removes everything
-under `dist/`, including the default staging area. A `STAGING_ROOT` outside
-`dist/` is unaffected. A
+under `dist/`, including the default staging area. It also removes cache contents except
+the lock directory. A `STAGING_ROOT` inside the cache can therefore lose
+recovery copies too. Choose a directory outside both trees to retain them. A
 `PUBLISH_MV` seam covers exactly those two moves and nothing else.
 
 ### Ownership

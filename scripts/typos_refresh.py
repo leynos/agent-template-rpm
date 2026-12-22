@@ -118,7 +118,7 @@ def _write_remote_cache(
     return _RefreshStatus("refreshed", targets.cache)
 
 
-def _http_metadata(source: str, targets: _CacheTargets) -> CacheMetadata:
+def _matching_metadata(source: str, targets: _CacheTargets) -> CacheMetadata:
     """Use validators only for the current source and a usable cache."""
     saved = read_metadata(targets.metadata)
     if saved.get("source") != source:
@@ -129,24 +129,31 @@ def _http_metadata(source: str, targets: _CacheTargets) -> CacheMetadata:
 
 
 def _reuse_cache(
-    cache: pathlib.Path, status: RefreshStatus, error: OSError
+    source: str, targets: _CacheTargets, status: RefreshStatus, error: OSError
 ) -> _RefreshStatus:
     """Only reuse validated bytes when the transport supplied no dictionary."""
-    if load_cache(cache).status is not CacheStatus.VALID:
+    if not _matching_metadata(source, targets):
         raise error
-    return _RefreshStatus(status, cache)
+    return _RefreshStatus(status, targets.cache)
 
 
 def _refresh_http(source: str, targets: _CacheTargets, fetch: Fetch) -> _RefreshStatus:
     """Reuse a current dictionary or persist the new HTTPS response."""
-    saved = _http_metadata(source, targets)
+    saved = _matching_metadata(source, targets)
     response = fetch_dictionary(source, saved, fetch)
     if isinstance(response, TransportFailure):
         status: RefreshStatus = "current" if response.unchanged else "stale-cache"
-        return _reuse_cache(targets.cache, status, response.error)
+        return _reuse_cache(source, targets, status, response.error)
     if response.content is None:
-        return _reuse_cache(targets.cache, "current", missing_content_error())
+        return _reuse_cache(source, targets, "current", missing_content_error())
     return _write_remote_cache(source, targets, response.content, response.headers)
+
+
+def _source_name(source: str | pathlib.Path | HttpSource) -> str:
+    """Match the identity recorded by the local or HTTPS writer."""
+    if isinstance(source, pathlib.Path):
+        return str(source.resolve())
+    return source.url if isinstance(source, HttpSource) else source
 
 
 def _refresh_source(
@@ -167,7 +174,7 @@ def _refresh_source(
     metadata : pathlib.Path
         Freshness metadata destination.
     offline : bool
-        Use the valid cache without contacting the source.
+        Use the valid same-source cache without contacting the source.
 
     Returns
     -------
@@ -183,9 +190,11 @@ def _refresh_source(
         The source scheme or dictionary contents are invalid.
     """
     if offline:
-        if load_cache(cache).status is not CacheStatus.VALID:
-            message = f"no cached shared dictionary at {cache}"
-            raise FileNotFoundError(message)
+        name = _source_name(source)
+        if not _matching_metadata(name, _CacheTargets(cache, metadata)):
+            raise FileNotFoundError(
+                f"no cached shared dictionary at {cache} for this source"
+            )
         return _RefreshStatus("offline-cache", cache)
     match source:
         case pathlib.Path():
@@ -224,7 +233,7 @@ def refresh_base(
     metadata : pathlib.Path
         Freshness sidecar path. Validators require a valid cache and a matching source.
     offline : bool
-        Use an existing valid cache without contacting the source.
+        Use an existing valid same-source cache without contacting the source.
 
     Returns
     -------
@@ -234,7 +243,7 @@ def refresh_base(
     Raises
     ------
     FileNotFoundError
-        With offline=True, the cache is missing or invalid.
+        With offline=True, the cache is missing, invalid or lacks matching source metadata.
     OSError
         A filesystem operation fails or no valid cache covers a transport failure.
     ValueError, TypeError
