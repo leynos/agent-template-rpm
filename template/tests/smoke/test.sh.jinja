@@ -1,0 +1,65 @@
+#!/bin/bash
+# Smoke test: the freshly installed package is the one that was just built,
+# its payload is intact, and it is internally consistent.
+set -euxo pipefail
+
+name={{ package_name }}
+expected_evr='{% if package_epoch and package_epoch > 0 %}{{ package_epoch }}:{% endif %}{{ upstream_version }}'
+
+# The installed EVR must be the build under test, epoch included: a distro
+# package sneaking in instead would otherwise pass everything below.
+installed=$(rpm -q --qf '%{EVR}' "$name")
+echo "installed EVR: ${installed}"
+test "${installed%%-*}" = "$expected_evr"
+
+# rpm -V reports any file whose size, mode, checksum or ownership has
+# drifted from the package metadata. Empty output means the payload is
+# exactly as shipped.
+# rpm -V exits 1 when it reports differences, which is data rather than an
+# error; any other non-zero status means rpm itself failed and must not be
+# read as "no drift".
+verify_rc=0
+verify_output=$(rpm -V "$name") || verify_rc=$?
+case $verify_rc in
+    0 | 1) ;;
+    *)
+        echo "FAIL: rpm -V exited with status ${verify_rc}" >&2
+        exit 1
+        ;;
+esac
+if [ -n "$verify_output" ]; then
+    echo "FAIL: rpm -V reported drift:" >&2
+    echo "$verify_output" >&2
+    exit 1
+fi
+
+# The package must own at least one file, and every file rpm actually
+# installed must be present on disk.
+#
+# Not every owned path is expected to exist: the container images ship
+# /etc/dnf/dnf.conf with tsflags=nodocs, and %lang() files honour
+# install_langs, so documentation and most locales are deliberately
+# skipped. Rather than guess at that policy, ask rpm what it did — it
+# records a per-file state at install time, and only "normal" means the
+# file was written. Anything else was excluded on purpose.
+files=$(rpm -ql "$name")
+test -n "$files"
+
+# Ghost entries can have a normal state even though RPM creates no file.
+# Collect the query first so a partial response cannot hide a query failure.
+file_states=$(rpm -q --qf '[%{FILENAMES}|%{FILESTATES:fstate}|%{FILEFLAGS:fflags}\n]' "$name")
+checked=0
+missing=0
+while IFS='|' read -r path state flags; do
+    [ -n "$path" ] || continue
+    [ "$state" = normal ] || continue
+    [[ $flags == *g* ]] && continue
+    checked=$((checked + 1))
+    [ -e "$path" ] || [ -L "$path" ] || { echo "MISSING: $path" >&2; missing=$((missing + 1)); }
+done <<<"$file_states"
+
+test "$missing" -eq 0
+# A package whose every file was excluded would otherwise pass vacuously.
+test "$checked" -ge 1
+
+echo "SMOKE OK (${checked} installed files checked of $(wc -l <<<"$files") owned)"

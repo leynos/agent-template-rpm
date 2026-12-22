@@ -1,0 +1,78 @@
+{% set targets = [] -%}
+{% if target_fedora %}{% set _ = targets.append({'name': 'fedora-' ~ fedora_release, 'var': 'FEDORA_IMAGE', 'image': fedora_image}) %}{% endif -%}
+{% if target_rocky %}{% set _ = targets.append({'name': 'rocky-' ~ rocky_release, 'var': 'ROCKY_IMAGE', 'image': rocky_image}) %}{% endif -%}
+{% if target_fedora -%}
+# Prefer a digest pin once the repository is established, so a rebuilt tag
+# cannot silently change what is tested:
+#   {{ fedora_image.split(':')[0] }}@sha256:...
+FEDORA_IMAGE := {{ fedora_image }}
+{% endif -%}
+{% if target_rocky -%}
+# quay.io rather than docker.io: Docker Hub rate-limits anonymous pulls,
+# which bites on shared CI runner addresses.
+ROCKY_IMAGE  := {{ rocky_image }}
+{% endif %}
+UPSTREAM_TARBALL := {{ package_name }}-{{ upstream_version }}.{{ source_archive_extension }}
+UPSTREAM_URL := {{ source_url }}
+
+# netavark's nftables firewall rules fail on WSL2 kernels; they are not
+# needed for these rootless test containers, so tell netavark to skip them
+# there. Elsewhere (including CI runners, whose older netavark rejects the
+# "none" backend) leave the default firewall driver alone.
+IS_WSL := $(shell grep -qi microsoft /proc/version 2>/dev/null && echo 1)
+ifeq ($(IS_WSL),1)
+TMT := NETAVARK_FW=none tmt
+else
+TMT := tmt
+endif
+
+.PHONY: all rpms {% for t in targets %}rpm-{{ t.name }} {% endfor %}test {% for t in targets %}test-{{ t.name }} {% endfor %}unit lint checksum clean
+
+# The test targets share podman resources, so keep them ordered within a
+# single make process. Cross-process safety does not rely on this: the
+# tarball cache is checksum-gated, a per-target lock protects publication, and
+# clean takes the activity lock exclusively. Exchange is atomic. The recoverable
+# fallback briefly leaves the output path absent.
+.NOTPARALLEL:
+
+all: test
+
+rpms: {% for t in targets %}rpm-{{ t.name }} {% endfor %}
+
+{% for t in targets %}
+rpm-{{ t.name }}:
+	scripts/build-rpm.sh $({{ t.var }}) dist/{{ t.name }}
+{% endfor %}
+# Host-side tests for the build and clean scripts. No network, no container
+# runtime: their curl, podman and publication-move seams are pointed at
+# stubs. The fixed cases come first, then the bounded state-space sweep.
+unit:
+	scripts/tests/test-build-rpm.sh
+	scripts/tests/model_check.py
+
+# Test plans run sequentially, one podman container per plan. Each depends on
+# unit, which make therefore runs exactly once per invocation — including for
+# a single-target run such as the one CI uses.
+test: {% for t in targets %}test-{{ t.name }} {% endfor %}
+
+{% for t in targets %}
+test-{{ t.name }}: unit rpm-{{ t.name }}
+	$(TMT) run -v --scratch --id {{ t.name }} plan --name /plans/{{ t.name }}
+{% endfor %}
+lint:
+	tmt lint
+
+# Print the upstream tarball's checksum, for pasting into TARBALL_SHA256 in
+# scripts/build-rpm.sh. This is the one target that reaches the network.
+checksum:
+	@set -eu; tmp=$$(mktemp); \
+	trap 'rm -f -- "$$tmp"' EXIT; \
+	curl -fsSL --connect-timeout 15 --max-time 300 --retry 2 -o "$$tmp" '$(UPSTREAM_URL)'; \
+	digest=$$(sha256sum "$$tmp"); \
+	echo "TARBALL_SHA256 for $(UPSTREAM_TARBALL):"; \
+	printf '%s\n' "$${digest%% *}"
+
+# Serialized against builds via .build/locks/activity.lock; keeps that lock
+# directory so a waiting build cannot end up locking an unlinked inode.
+clean:
+	scripts/clean.sh

@@ -1,0 +1,54 @@
+# User's guide
+
+This guide covers installing {{ project_name }} and what the packages
+contain. For working on the packaging itself, see the
+[developer's guide](developers-guide.md).
+
+______________________________________________________________________
+
+## Installing from a release asset
+
+Each tagged release publishes the built RPMs and SRPMs as assets, one set
+per target, on the repository's Releases page.
+
+Download the target distribution's binary RPM and the release's `SHA256SUMS`
+manifest into a fresh directory. Check the selected file before installation.
+For example, replace the filename below with the downloaded asset's name.
+
+```shell
+rpm_file={{ package_name }}-{{ upstream_version }}-1.example.x86_64.rpm
+awk -v file="$rpm_file" '$2 == file' SHA256SUMS | sha256sum -c - &&
+  sudo dnf install "./$rpm_file"
+```
+
+The check fails if the manifest has no entry for the selected filename.
+The checksum detects corruption. It cannot authenticate the publisher if
+the RPM and manifest are both replaced. Obtain both from a trusted release.
+
+______________________________________________________________________
+
+## Upgrade behaviour
+
+{% if package_epoch and package_epoch > 0 -%}
+The spec carries `Epoch: {{ package_epoch }}`. This package outranks the
+distribution's package when its epoch is higher. A higher distribution epoch
+takes precedence, and equal epochs are ordered by version and release.
+The `upgrade` test checks that the current distribution candidates sort below
+this build and that `dnf upgrade` leaves it installed.
+{%- else -%}
+An omitted epoch counts as zero. A higher epoch wins before version and
+release are compared. The `upgrade` test asserts that the distribution's candidate,
+if it ships one at all, sorts below the version built here — and fails with
+a pointer to the `Epoch:` tag if that ever stops being true.
+{%- endif %}
+
+______________________________________________________________________
+
+## Building locally
+
+To build the RPMs locally instead of downloading a release asset, see the
+[README's quick start](../README.md#quick-start) for the required tools and:
+
+```shell
+make rpms
+```

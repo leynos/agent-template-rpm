@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+# Build the {{ package_name }} RPM inside a podman container for a given target.
+#
+# Usage: scripts/build-rpm.sh <image> <outdir>
+#   <image>   container image to build in (e.g. {{ fedora_image if target_fedora else rocky_image }})
+#   <outdir>  directory to place the built RPMs in (relative to the repo root)
+#
+# Ownership model
+#   .build/            the checksum-verified upstream tarball cache, plus
+#                      .build/locks/. Shared by every target and every
+#                      concurrent invocation; owned by no single build.
+#   <outdir>/          published output. Only ever replaced whole, by the
+#                      publish step below. Never mounted into the container.
+#   <outdir>/../.staging/
+#                      per-invocation staging directories. Each belongs to
+#                      exactly one invocation, which removes its own on exit.
+#                      A <staging>.previous directory is recovery data and is
+#                      deliberately never removed by cleanup.
+#   make clean         removes dist/ and the cached tarball, keeping
+#                      .build/locks/; see scripts/clean.sh.
+#
+# Locking
+#   .build/locks/activity.lock       held SHARED for the whole of this script.
+#                                    scripts/clean.sh takes it EXCLUSIVE, so
+#                                    clean never runs while a build is active.
+#   .build/locks/publish-<name>.lock held EXCLUSIVE across the publish step,
+#                                    so two builds of the same target cannot
+#                                    interleave their swaps.
+#
+# Diagnostics
+#   Lifecycle events are written to stdout as single-line key=value records
+#   prefixed with "build_event", so a CI log can be grepped or parsed. Every
+#   record carries event, target, build_id and elapsed_seconds. A free-form
+#   detail field, when present, is always last. Values use Bash %q.
+#
+#   Secrets never reach the log. TARBALL_URL is overridable and may carry
+#   userinfo or a query token, so it is never logged, in whole or in part;
+#   downloads are reported by tarball filename only, and any diagnostic
+#   captured from curl is passed through redact_secrets first.
+#
+# Every external command and every input pinned below can be overridden from
+# the environment. Real builds override none of them; the seams exist so
+# scripts/tests/test-build-rpm.sh can drive the download, caching,
+# orchestration, validation and publication logic against stub commands and a
+# local fixture, without a network or a container runtime.
+set -euo pipefail
+
+if [[ $# -ne 2 ]]; then
+    echo "usage: $0 <image> <outdir>" >&2
+    exit 2
+fi
+
+image=$1
+outdir=$2
+
+repo_root=$(cd "$(dirname "$0")/.." && pwd)
+
+# <outdir> is normally relative to the repo root; an absolute path is taken
+# as given, which is what the unit tests use to stay out of the checkout.
+if [[ ${outdir} == /* ]]; then
+    outdir_path=${outdir}
+else
+    outdir_path=${repo_root}/${outdir}
+fi
+target_name=$(basename "${outdir_path}")
+
+# Injectable command seams.
+: "${CURL:=curl}"
+: "${SHA256SUM:=sha256sum}"
+: "${PODMAN:=podman}"
+: "${FLOCK:=flock}"
+# Used only for the two publication moves on the fallback path: promoting
+# staging to the output path, and rolling the previous output back if that
+# promotion fails. Scoped this narrowly so a test stub cannot disturb the
+# unrelated renames in this script.
+: "${PUBLISH_MV:=mv}"
+
+# Injectable inputs.
+: "${VERSION:={{ upstream_version }}}"
+version=${VERSION}
+spec_file="{{ package_name }}.spec"
+tarball="{{ package_name }}-${version}.{{ source_archive_extension }}"
+: "${TARBALL_URL:={{ source_url | replace(upstream_version, '${version}') }}}"
+# Assigned with "=" rather than ":=" so an explicitly empty value stays
+# empty: rendering without a checksum must reach the guard in
+# fetch_tarball rather than silently re-defaulting.
+: "${TARBALL_SHA256={{ source_sha256 }}}"
+: "${CACHE_DIR:=${repo_root}/.build}"
+: "${LOCK_DIR:=${CACHE_DIR}/locks}"
+# Staging sits beside the published directory so that promoting it is a
+# rename within one filesystem rather than a copy.
+: "${STAGING_ROOT:=$(dirname "${outdir_path}")/.staging}"
+# "never" forces the non-atomic fallback in publish_staging; the unit tests
+# use it to cover both publication paths on any host.
+: "${PUBLISH_EXCHANGE:=auto}"
+
+tarball_url=${TARBALL_URL}
+tarball_sha256=${TARBALL_SHA256}
+cache_dir=${CACHE_DIR}
+cache_file=${cache_dir}/${tarball}.${tarball_sha256}
+
+download_tmp=
+staging_dir=
+
+# shellcheck source=scripts/lib/diagnostics.bash
+source "${repo_root}/scripts/lib/diagnostics.bash"
+# shellcheck source=scripts/lib/fetch.bash
+source "${repo_root}/scripts/lib/fetch.bash"
+# shellcheck source=scripts/lib/container.bash
+source "${repo_root}/scripts/lib/container.bash"
+# shellcheck source=scripts/lib/publish.bash
+source "${repo_root}/scripts/lib/publish.bash"
+
+# Remove only this invocation's own scratch: the part-downloaded tarball and
+# the staging directory. Idempotent, because the INT and TERM handlers fall
+# through to the EXIT handler.
+#
+# A <staging>.previous directory is never touched here. On the fallback path
+# it is the only remaining copy of the last complete output whenever rollback
+# has failed, so removing it would destroy the recovery data.
+cleanup() {
+    local removed_download=no removed_staging=no
+    if [[ -n ${download_tmp} && -e ${download_tmp} ]]; then
+        rm -f "${download_tmp}"
+        removed_download=yes
+    fi
+    if [[ -n ${staging_dir} && -e ${staging_dir} ]]; then
+        rm -rf "${staging_dir}"
+        removed_staging=yes
+    fi
+    if [[ ${removed_download} == yes || ${removed_staging} == yes ]]; then
+        log_event cleanup "removed_download=${removed_download}" \
+            "removed_staging=${removed_staging}"
+    fi
+    download_tmp=
+    staging_dir=
+    return 0
+}
+
+trap cleanup EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
+
+# Take the activity lock shared, for the lifetime of this process. Any number
+# of builds may hold it at once; scripts/clean.sh waits for all of them.
+acquire_activity_lock() {
+    mkdir -p "${LOCK_DIR}"
+    exec {activity_fd}>"${LOCK_DIR}/activity.lock"
+    "${FLOCK}" -s "${activity_fd}"
+    log_event activity_lock_acquired
+}
+
+acquire_activity_lock
+fetch_tarball
+build_in_container
+validate_staging
+publish_staging
+
+log_event build_complete
+echo "RPMs written to ${outdir}"
