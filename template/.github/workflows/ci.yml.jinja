@@ -1,4 +1,4 @@
-{% set targets = [] %}{% if target_fedora %}{% set _ = targets.append('fedora-' ~ fedora_release) %}{% endif %}{% if target_rocky %}{% set _ = targets.append('rocky-' ~ rocky_release) %}{% endif %}{% raw %}
+{% set targets = [] %}{% if target_fedora %}{% set _ = targets.append('fedora-' ~ fedora_release) %}{% endif %}{% if target_rocky %}{% set _ = targets.append('rocky-' ~ rocky_release) %}{% endif %}{% raw -%}
 name: CI
 
 on:
@@ -15,6 +15,26 @@ permissions:
   contents: read
 
 jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@e92bafb6253dcd438e0484186d7669ea7a8ca1cc # v6.4.3
+
+      - name: Install the YAML lint tools
+        uses: leynos/shared-actions/.github/actions/install-yaml-lint@56b5ee0bdce16f04c9dab3a401be5a5fdedacd11
+
+      - name: Install tmt
+        run: pipx install 'tmt[provision-container]'
+
+      - name: Lint
+        run: make lint
+
   build-and-test:
     name: Build and test (${{ matrix.target }})
     runs-on: ubuntu-24.04

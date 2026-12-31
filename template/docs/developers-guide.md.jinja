@@ -201,7 +201,9 @@ ______________________________________________________________________
 
 ## CI and release
 
-`.github/workflows/ci.yml` matrices over the targets, running
+`.github/workflows/ci.yml` runs `make lint` (`tmt lint`, `yamllint --strict`
+over every tracked YAML file and `actionlint`) in its `lint` job. It also
+matrices over the targets, running
 `make test-<target>` for each. The output is teed to `build-<target>.log`
 under `set -o pipefail`, so `make`'s exit status is preserved; on failure
 that log is uploaded with the `tmt` logs as a `diagnostics-<target>`
