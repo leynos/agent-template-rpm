@@ -40,7 +40,7 @@ ______________________________________________________________________
 
 ```shell
 make test        # render projects and assert their properties
-make lint        # ruff over the parent tests
+make lint        # ruff, yamllint and actionlint
 make check-fmt   # ruff format --check
 make typecheck   # mypy over the parent tests
 make spelling    # en-GB-oxendict prose check

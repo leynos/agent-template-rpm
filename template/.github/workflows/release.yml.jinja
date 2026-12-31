@@ -1,4 +1,4 @@
-{% set targets = [] %}{% if target_fedora %}{% set _ = targets.append('fedora-' ~ fedora_release) %}{% endif %}{% if target_rocky %}{% set _ = targets.append('rocky-' ~ rocky_release) %}{% endif %}{% raw %}
+{% set targets = [] %}{% if target_fedora %}{% set _ = targets.append('fedora-' ~ fedora_release) %}{% endif %}{% if target_rocky %}{% set _ = targets.append('rocky-' ~ rocky_release) %}{% endif %}{% raw -%}
 name: Release
 
 on:

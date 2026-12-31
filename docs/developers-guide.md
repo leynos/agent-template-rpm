@@ -192,9 +192,10 @@ alongside any intentional snapshot changes.
 ## Parent CI and local checks
 
 The `template-tests` job in `.github/workflows/ci.yml` runs on Ubuntu 24.04.
-It sets up uv, installs tmt and actionlint and checks that both and ShellCheck
-are available before running `make test`, `make lint` and `make check-fmt`.
-Run `make typecheck` and `make spelling` locally before committing. The parent
+It sets up uv, installs the YAML lint tools and tmt, and checks that tmt,
+actionlint and ShellCheck are available before running `make test`, `make lint` and `make check-fmt`.
+`make lint` also runs `yamllint --strict` over every tracked YAML file and
+`actionlint` over the workflows. Run `make typecheck` and `make spelling` locally before committing. The parent
 has no Markdown lint gate. The unused parent configuration was removed.
 The generated `.markdownlint-cli2.jsonc` supplies formatting rules for
 downstream maintainers who run `markdownlint-cli2` manually.
