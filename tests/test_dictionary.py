@@ -6,9 +6,9 @@ refresh command and Copier rendering are covered by neighbouring test modules.
 
 from __future__ import annotations
 
-import tomllib
 from pathlib import Path
 
+import tomllib
 from hypothesis import assume, given
 from hypothesis import strategies as st
 

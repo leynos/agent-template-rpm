@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import collections.abc as cabc
 import json
+
 import tomllib
 
 from .typos_dictionary import Dictionary, generate_word_mappings
